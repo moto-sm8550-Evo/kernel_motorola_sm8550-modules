@@ -557,12 +557,6 @@ static int dsi_panel_wled_register(struct dsi_panel *panel,
 
 
 
-static bool dsi_panel_is_m2381(struct dsi_panel *panel)
-{
-	return panel && panel->name && !strcmp(panel->name,
-		"meizu amoled cmd mode dsi boe panel with DSC");
-}
-
 int dsi_panel_meizu_set_brightness(struct dsi_panel *panel, u16 brightness)
 {
 	struct {
@@ -584,18 +578,6 @@ int dsi_panel_meizu_set_brightness(struct dsi_panel *panel, u16 brightness)
 	};
 	ssize_t rc = 0;
 	unsigned int i;
-
-	if (dsi_panel_is_m2381(panel)) {
-		u8 payload[4] = { (brightness >> 8) & 0x0f, brightness & 0xff, 0, 0 };
-
-		rc = mipi_dsi_dcs_write(&panel->mipi_device, 0x51,
-				       payload, sizeof(payload));
-		if (rc < 0) {
-			DSI_ERR("Meizu BOE brightness command 0x51 failed: %zd\n", rc);
-			return -EINVAL;
-		}
-		return rc;
-	}
 
 	if (brightness >= 0x800) {
 		writes[5].payload[0] = 0xe8;
@@ -637,28 +619,15 @@ int dsi_panel_meizu_dispatch_brightness(struct dsi_panel *panel, u32 brightness,
 		return 0;
 	}
 
-	if (dsi_panel_is_m2381(panel)) {
-		switch ((u16)brightness) {
-		case 73:
-			command = DSI_CMD_SET_AOD_LOW_BRIGHTNESS;
-			break;
-		case 340:
-			command = DSI_CMD_SET_AOD_HIGH_BRIGHTNESS;
-			break;
-		default:
-			return 0;
-		}
-	} else {
-		switch ((u16)brightness) {
-		case 43:
-			command = DSI_CMD_SET_AOD_LOW_BRIGHTNESS;
-			break;
-		case 215:
-			command = DSI_CMD_SET_AOD_HIGH_BRIGHTNESS;
-			break;
-		default:
-			return 0;
-		}
+	switch ((u16)brightness) {
+	case 43:
+		command = DSI_CMD_SET_AOD_LOW_BRIGHTNESS;
+		break;
+	case 215:
+		command = DSI_CMD_SET_AOD_HIGH_BRIGHTNESS;
+		break;
+	default:
+		return 0;
 	}
 
 	if (!panel->panel_initialized) {
@@ -678,9 +647,8 @@ int dsi_panel_meizu_dispatch_brightness(struct dsi_panel *panel, u32 brightness,
 
 bool dsi_panel_is_m2391(struct dsi_panel *panel)
 {
-	return panel && panel->name &&
-		(!strcmp(panel->name, "meizu amoled cmd mode dsi samsung panel with DSC") ||
-		 !strcmp(panel->name, "meizu amoled cmd mode dsi boe panel with DSC"));
+	return panel->name && !strcmp(panel->name,
+		"meizu amoled cmd mode dsi samsung panel with DSC");
 }
 
 /* Stock xjmz_recover_brightness excludes these AOD brightness sentinels. */
@@ -688,11 +656,7 @@ static void dsi_panel_meizu_recover_brightness(struct dsi_panel *panel)
 {
 	u32 brightness = panel->bl_config.bl_level;
 
-	if (dsi_panel_is_m2381(panel)) {
-		if (brightness == 14 || brightness == 15 ||
-		    (brightness >= 73 && brightness <= 77) || brightness == 340)
-			return;
-	} else if (brightness == 4 || brightness == 6 || brightness == 43 ||
+	if (brightness == 4 || brightness == 6 || brightness == 43 ||
 		brightness == 215)
 		return;
 	if (dsi_meizu_log_enabled(BIT(1)))
@@ -709,9 +673,6 @@ int dsi_panel_meizu_set_adfr(struct dsi_panel *panel, u32 request, bool force)
 	bool optimized = false;
 	enum dsi_cmd_set_type command;
 	int rc = 0;
-
-	if (dsi_panel_is_m2381(panel))
-		return 0;
 
 	if (!panel || !panel->cur_mode || panel->meizu_aod_active ||
 		panel->cur_mode->timing.refresh_rate != 120)
@@ -4787,11 +4748,9 @@ int dsi_panel_set_nolp(struct dsi_panel *panel)
 		else
 			DSI_ERR("Meizu AOD2NOR failed: %d\n", rc);
 		panel->meizu_last_aod_command = -1;
-		if (!dsi_panel_is_m2381(panel)) {
-			rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_OPTIMIZE);
-			if (rc)
-				DSI_ERR("Meizu optimize command failed: %d\n", rc);
-		}
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_OPTIMIZE);
+		if (rc)
+			DSI_ERR("Meizu optimize command failed: %d\n", rc);
 		dsi_panel_meizu_recover_brightness(panel);
 		goto exit;
 	}

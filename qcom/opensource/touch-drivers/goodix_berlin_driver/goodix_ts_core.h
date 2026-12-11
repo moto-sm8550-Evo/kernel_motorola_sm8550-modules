@@ -46,9 +46,9 @@
 int goodix_ts_register_notifier(struct notifier_block *nb);
 int goodix_ts_unregister_notifier(struct notifier_block *nb);
 
-#define GOODIX_CORE_DRIVER_NAME			"main_touch"
+#define GOODIX_CORE_DRIVER_NAME			"goodix_ts"
 #define GOODIX_PEN_DRIVER_NAME			"goodix_ts,pen"
-#define GOODIX_CORE_DEVICE_NAME			"main_touch"
+#define GOODIX_CORE_DEVICE_NAME			"goodix_ts"
 #define GOODIX_CORE_DEVICE_2_NAME		"goodix_ts2"
 #define GOODIX_DRIVER_VERSION			"v1.2.4"
 #define GOODIX_MAX_TOUCH				10
