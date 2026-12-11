@@ -9,15 +9,12 @@
 #include <linux/of_gpio.h>
 #include <linux/err.h>
 #include <linux/version.h>
-#include <linux/pm8941-pwrkey.h>
-#include <video/mipi_display.h>
 
 #include "msm_drv.h"
 #include "sde_connector.h"
 #include "msm_mmu.h"
 #include "dsi_display.h"
 #include "dsi_panel.h"
-#include "dsi_meizu.h"
 #include "dsi_ctrl.h"
 #include "dsi_ctrl_hw.h"
 #include "dsi_drm.h"
@@ -25,7 +22,6 @@
 #include "dsi_pwr.h"
 #include "sde_dbg.h"
 #include "dsi_parser.h"
-#include "../../../../../meizu/system/meizu_sys.h"
 
 #define to_dsi_display(x) container_of(x, struct dsi_display, host)
 #define INT_BASE_10 10
@@ -43,285 +39,6 @@
 
 #define SEC_PANEL_NAME_MAX_LEN  256
 
-
-static ssize_t aod_show(struct device *dev, struct device_attribute *attr,
-		char *buf)
-{
-	struct dsi_display *display = dev_get_drvdata(dev);
-
-	if (!display || !display->panel)
-		return -EIO;
-	return sysfs_emit(buf, "%d\n", display->panel->meizu_aod_active);
-}
-
-static ssize_t aod_store(struct device *dev, struct device_attribute *attr,
-		const char *buf, size_t count)
-{
-	struct dsi_display *display = dev_get_drvdata(dev);
-	u32 value;
-
-	if (!display || !display->panel)
-		return -EIO;
-	if (kstrtou32(buf, 0, &value))
-		return -EFAULT;
-	if (value > 1)
-		return -EINVAL;
-	dsi_panel_meizu_set_aod(display->panel, value);
-	return count;
-}
-
-static ssize_t adfr_show(struct device *dev, struct device_attribute *attr,
-		char *buf)
-{
-	struct dsi_display *display = dev_get_drvdata(dev);
-	struct dsi_panel *panel;
-
-	if (!display || !display->panel)
-		return -EIO;
-	panel = display->panel;
-	/* Preserve the spelling of the stock userspace response. */
-	return sysfs_emit(buf, panel->meizu_adfr_auto ? "auto:%d\n" :
-		"maual:%d\n", panel->meizu_adfr_fps);
-}
-
-static ssize_t adfr_store(struct device *dev, struct device_attribute *attr,
-		const char *buf, size_t count)
-{
-	struct dsi_display *display = dev_get_drvdata(dev);
-	u32 value;
-
-	if (!display || !display->panel)
-		return -EIO;
-	if (kstrtou32(buf, 0, &value))
-		return -EFAULT;
-	dsi_panel_meizu_set_adfr(display->panel, value, false);
-	return count;
-}
-
-static DEVICE_ATTR_RW(aod);
-static DEVICE_ATTR_RW(adfr);
-static struct attribute *meizu_display_attrs[] = {
-	&dev_attr_aod.attr,
-	&dev_attr_adfr.attr,
-	NULL,
-};
-static const struct attribute_group meizu_display_attr_group = {
-	.name = "display",
-	.attrs = meizu_display_attrs,
-};
-
-static struct dsi_display *meizu_primary_display;
-static DEFINE_MUTEX(meizu_display_registry_lock);
-static struct dsi_display *meizu_public_primary, *meizu_public_secondary;
-static atomic_t meizu_display_power = ATOMIC_INIT(1);
-static struct dsi_display *meizu_bark_display;
-
-/* Original dsi_display_off disables and post-unprepares main_panel, ignoring
- * both return codes. The pwrkey provider invokes this from a threaded IRQ.
- */
-static unsigned int dsi_display_meizu_pwrkey_off(void)
-{
-	struct dsi_display *display = READ_ONCE(meizu_bark_display);
-
-	if (!display || !display->panel) return 0;
-	mutex_lock(&display->display_lock);
-	dsi_panel_disable(display->panel);
-	dsi_panel_post_unprepare(display->panel);
-	mutex_unlock(&display->display_lock);
-	return 0;
-}
-
-static int dsi_display_meizu_register_bark(struct dsi_display *display)
-{
-	int rc = 0;
-
-	if (!dsi_panel_is_m2391(display->panel) || strcmp(display->display_type, "primary"))
-		return 0;
-	mutex_lock(&meizu_display_registry_lock);
-	if (meizu_bark_display == display && display->meizu_bark_registered) goto out;
-	if (meizu_bark_display && meizu_bark_display != display) {
-		rc = -EBUSY;
-		goto out;
-	}
-	WRITE_ONCE(meizu_bark_display, display);
-	rc = pm8941_pwrkey_register_bark_callback(dsi_display_meizu_pwrkey_off);
-	if (rc) WRITE_ONCE(meizu_bark_display, NULL);
-	else display->meizu_bark_registered = true;
-out:
-	mutex_unlock(&meizu_display_registry_lock);
-	return rc;
-}
-
-/* Do not hold display/panel/registry locks while SRCU drains the callback. */
-static void dsi_display_meizu_unregister_bark(struct dsi_display *display)
-{
-	if (!display->meizu_bark_registered) return;
-	pm8941_pwrkey_unregister_bark_callback(dsi_display_meizu_pwrkey_off);
-	mutex_lock(&meizu_display_registry_lock);
-	if (meizu_bark_display == display) WRITE_ONCE(meizu_bark_display, NULL);
-	display->meizu_bark_registered = false;
-	mutex_unlock(&meizu_display_registry_lock);
-}
-
-
-
-
-
-
-
-struct dsi_display *get_main_display(void)
-{
-	return READ_ONCE(meizu_public_primary);
-}
-EXPORT_SYMBOL(get_main_display);
-struct dsi_display *get_sec_display(void)
-{
-	return READ_ONCE(meizu_public_secondary);
-}
-EXPORT_SYMBOL(get_sec_display);
-
-void display_get_power_status(uint32_t *status)
-{
-	if (status) *status = atomic_read_acquire(&meizu_display_power) ? 2 : 0;
-}
-EXPORT_SYMBOL(display_get_power_status);
-
-void display_set_power_status(uint32_t enabled)
-{
-	struct dsi_display *display;
-
-	atomic_set(&meizu_display_power, !!enabled);
-	if (enabled) return;
-	mutex_lock(&meizu_display_registry_lock);
-	display = meizu_public_primary;
-	if (display && display->panel) {
-		mutex_lock(&display->panel->panel_lock);
-		display->panel->meizu_aod_active = false;
-		mutex_unlock(&display->panel->panel_lock);
-	}
-	mutex_unlock(&meizu_display_registry_lock);
-}
-EXPORT_SYMBOL(display_set_power_status);
-
-
-static ssize_t aod_light_mode_show(struct kobject *kobj,
-		struct kobj_attribute *attr, char *buf)
-{
-	struct dsi_display *display = meizu_primary_display;
-
-	if (!display)
-		return -ENODEV;
-	return sysfs_emit(buf, "%d\n", display->meizu_aod_light_mode);
-}
-
-static ssize_t aod_light_mode_store(struct kobject *kobj,
-		struct kobj_attribute *attr, const char *buf, size_t count)
-{
-	struct dsi_display *display = meizu_primary_display;
-	int mode = 0, rc;
-	bool command_mode;
-
-	/* Stock uses sscanf into an initially zero value and returns count. */
-	if (!display || !display->panel)
-		return count;
-	sscanf(buf, "%d", &mode);
-	mutex_lock(&display->display_lock);
-	if (!display->meizu_aod_requested || mode < 0 || mode > 1 ||
-		mode == display->meizu_aod_light_mode)
-		goto unlock;
-	command_mode = display->config.panel_mode == DSI_OP_CMD_MODE;
-	if (command_mode && display->dsi_clk_handle) {
-		rc = dsi_display_clk_ctrl(display->dsi_clk_handle, DSI_CORE_CLK,
-			DSI_CLK_ON);
-		if (rc) {
-			DSI_ERR("Meizu AOD clock enable failed: %d\n", rc);
-			goto unlock;
-		}
-	}
-	rc = dsi_panel_meizu_set_aod_light(display->panel, mode,
-		&display->meizu_aod_light_mode);
-	if (rc)
-		DSI_ERR("Meizu AOD light command failed: %d\n", rc);
-	if (command_mode && display->dsi_clk_handle) {
-		rc = dsi_display_clk_ctrl(display->dsi_clk_handle, DSI_CORE_CLK,
-			DSI_CLK_OFF);
-		if (rc)
-			DSI_ERR("Meizu AOD clock disable failed: %d\n", rc);
-	}
-unlock:
-	mutex_unlock(&display->display_lock);
-	return count;
-}
-
-static struct kobj_attribute meizu_aod_light_attr =
-	__ATTR(aod_light_mode, 0644, aod_light_mode_show, aod_light_mode_store);
-
-static void dsi_display_meizu_remove_kernel_sysfs(void *data)
-{
-	struct dsi_display *display = data;
-
-	dsi_meizu_factory_remove(display, display->meizu_sysfs_kobj);
-	sysfs_remove_file(display->meizu_sysfs_kobj, &meizu_aod_light_attr.attr);
-	kobject_put(display->meizu_sysfs_kobj);
-	display->meizu_sysfs_kobj = NULL;
-	meizu_primary_display = NULL;
-}
-
-static void dsi_display_meizu_remove_attr_group(void *data)
-{
-	struct device *dev = data;
-
-	sysfs_remove_group(&dev->kobj, &meizu_display_attr_group);
-}
-
-static void dsi_display_meizu_remove_link(void *unused)
-{
-	meizu_sysfslink_remove_name("lcm");
-}
-
-static int dsi_display_meizu_sysfs_init(struct dsi_display *display)
-{
-	struct device *dev = &display->pdev->dev;
-	int rc;
-
-	if (!display->panel || !dsi_panel_is_m2391(display->panel) ||
-		strcmp(display->display_type, "primary"))
-		return 0;
-	rc = sysfs_create_group(&dev->kobj, &meizu_display_attr_group);
-	if (rc)
-		return rc;
-	rc = devm_add_action_or_reset(dev, dsi_display_meizu_remove_attr_group, dev);
-	if (rc)
-		return rc;
-	display->meizu_sysfs_group_created = true;
-	rc = meizu_sysfslink_register_name(dev, "lcm");
-	if (rc)
-		return rc;
-	rc = devm_add_action_or_reset(dev, dsi_display_meizu_remove_link, NULL);
-	if (rc)
-		return rc;
-	display->meizu_sysfs_link_registered = true;
-	display->meizu_aod_light_mode = 2;
-	display->meizu_sysfs_kobj = kobject_create_and_add("display_drivers", kernel_kobj);
-	if (!display->meizu_sysfs_kobj)
-		return -ENOMEM;
-	meizu_primary_display = display;
-	rc = sysfs_create_file(display->meizu_sysfs_kobj, &meizu_aod_light_attr.attr);
-	if (rc) {
-		kobject_put(display->meizu_sysfs_kobj);
-		display->meizu_sysfs_kobj = NULL;
-		meizu_primary_display = NULL;
-		return rc;
-	}
-	rc = dsi_meizu_factory_init(display, display->meizu_sysfs_kobj);
-	if (rc) {
-		dsi_display_meizu_remove_kernel_sysfs(display);
-		return rc;
-	}
-	return devm_add_action_or_reset(dev, dsi_display_meizu_remove_kernel_sysfs,
-		display);
-}
-
 u8 dbgfs_tx_cmd_buf[SZ_4K];
 static char dsi_display_primary[MAX_CMDLINE_PARAM_LEN];
 static char dsi_display_secondary[MAX_CMDLINE_PARAM_LEN];
@@ -337,7 +54,7 @@ static const struct of_device_id dsi_display_dt_match[] = {
 	{}
 };
 
-static bool is_skip_op_required(struct dsi_display *display)
+bool is_skip_op_required(struct dsi_display *display)
 {
 	if (!display)
 		return false;
@@ -536,7 +253,7 @@ int dsi_display_set_backlight(struct drm_connector *connector,
 	/* use bl_temp as index of dimming bl lut to find the dimming panel backlight */
 	if (bl_temp != 0 && panel->bl_config.dimming_bl_lut &&
 	    bl_temp < panel->bl_config.dimming_bl_lut->length) {
-		DSI_DEBUG("before dimming bl_temp = %llu, after dimming bl_temp = %u\n",
+		DSI_DEBUG("before dimming bl_temp = %u, after dimming bl_temp = %lu\n",
 			bl_temp, panel->bl_config.dimming_bl_lut->mapped_bl[bl_temp]);
 		bl_temp = panel->bl_config.dimming_bl_lut->mapped_bl[bl_temp];
 	}
@@ -638,7 +355,7 @@ static void dsi_display_aspace_cb_locked(void *cb_data, bool is_detach)
 {
 	struct dsi_display *display;
 	struct dsi_display_ctrl *display_ctrl;
-	int cnt;
+	int rc, cnt;
 
 	if (!cb_data) {
 		DSI_ERR("aspace cb called with invalid cb_data\n");
@@ -659,12 +376,12 @@ static void dsi_display_aspace_cb_locked(void *cb_data, bool is_detach)
 		/* return the virtual address mapping */
 		msm_gem_put_vaddr(display->tx_cmd_buf);
 		msm_gem_vunmap(display->tx_cmd_buf, OBJ_LOCK_NORMAL);
-		display->vaddr = NULL;
 
 	} else {
-		display->cmd_buffer_iova = msm_gem_iova(display->tx_cmd_buf, display->aspace);
-		if (!display->cmd_buffer_iova) {
-			DSI_ERR("command buffer was not remapped\n");
+		rc = msm_gem_get_iova(display->tx_cmd_buf,
+				display->aspace, &(display->cmd_buffer_iova));
+		if (rc) {
+			DSI_ERR("failed to get the iova rc %d\n", rc);
 			goto end;
 		}
 
@@ -672,8 +389,7 @@ static void dsi_display_aspace_cb_locked(void *cb_data, bool is_detach)
 			(void *) msm_gem_get_vaddr(display->tx_cmd_buf);
 
 		if (IS_ERR_OR_NULL(display->vaddr)) {
-			display->vaddr = NULL;
-			DSI_ERR("failed to map command buffer\n");
+			DSI_ERR("failed to get va rc %d\n", rc);
 			goto end;
 		}
 	}
@@ -792,10 +508,9 @@ static int dsi_host_alloc_cmd_tx_buffer(struct dsi_display *display)
 			SZ_4K,
 			MSM_BO_UNCACHED);
 
-	if (IS_ERR_OR_NULL(display->tx_cmd_buf)) {
+	if ((display->tx_cmd_buf) == NULL) {
 		DSI_ERR("Failed to allocate cmd tx buf memory\n");
-		rc = display->tx_cmd_buf ? PTR_ERR(display->tx_cmd_buf) : -ENOMEM;
-		display->tx_cmd_buf = NULL;
+		rc = -ENOMEM;
 		goto error;
 	}
 
@@ -808,7 +523,7 @@ static int dsi_host_alloc_cmd_tx_buffer(struct dsi_display *display)
 		display->aspace = NULL;
 		DSI_DEBUG("IOMMU not present, relying on VRAM\n");
 	} else if (IS_ERR_OR_NULL(display->aspace)) {
-		rc = display->aspace ? PTR_ERR(display->aspace) : -ENODEV;
+		rc = PTR_ERR(display->aspace);
 		display->aspace = NULL;
 		DSI_ERR("failed to get aspace %d\n", rc);
 		goto free_gem;
@@ -851,32 +566,14 @@ static int dsi_host_alloc_cmd_tx_buffer(struct dsi_display *display)
 put_iova:
 	msm_gem_put_iova(display->tx_cmd_buf, display->aspace);
 free_aspace_cb:
-	if (display->aspace)
-		msm_gem_address_space_unregister_cb(display->aspace,
-				dsi_display_aspace_cb_locked, display);
+	msm_gem_address_space_unregister_cb(display->aspace,
+			dsi_display_aspace_cb_locked, display);
 free_gem:
-	drm_gem_object_put(display->tx_cmd_buf);
-	display->tx_cmd_buf = NULL;
-	display->vaddr = NULL;
+	mutex_lock(&display->drm_dev->struct_mutex);
+	msm_gem_free_object(display->tx_cmd_buf);
+	mutex_unlock(&display->drm_dev->struct_mutex);
 error:
 	return rc;
-}
-
-/* DSI controllers borrow this single display allocation. */
-static void dsi_host_free_cmd_tx_buffer(struct dsi_display *display)
-{
-	if (!display->tx_cmd_buf)
-		return;
-	if (display->aspace)
-		msm_gem_address_space_unregister_cb(display->aspace,
-						  dsi_display_aspace_cb_locked, display);
-	if (display->vaddr)
-		msm_gem_put_vaddr(display->tx_cmd_buf);
-	msm_gem_put_iova(display->tx_cmd_buf, display->aspace);
-	drm_gem_object_put(display->tx_cmd_buf);
-	display->tx_cmd_buf = NULL;
-	display->vaddr = NULL;
-	display->cmd_buffer_iova = 0;
 }
 
 static bool dsi_display_validate_reg_read(struct dsi_panel *panel)
@@ -933,7 +630,7 @@ static void dsi_display_parse_demura_data(struct dsi_display *display)
 		DSI_DEBUG("Dummy panel ID node present for this display\n");
 		display->panel_id = ~0x0;
 	} else {
-		DSI_DEBUG("panel id found: %llx\n", display->panel_id);
+		DSI_DEBUG("panel id found: %lx\n", display->panel_id);
 	}
 }
 
@@ -1233,7 +930,7 @@ static int dsi_display_status_check_te(struct dsi_display *display,
 	return rc;
 }
 
-static void dsi_display_toggle_error_interrupt_status(struct dsi_display * display, bool enable)
+void dsi_display_toggle_error_interrupt_status(struct dsi_display * display, bool enable)
 {
 	int i = 0;
 	struct dsi_display_ctrl *ctrl;
@@ -1640,41 +1337,27 @@ int dsi_display_set_power(struct drm_connector *connector,
 {
 	struct dsi_display *display = disp;
 	int rc = 0;
-	bool meizu_panel;
 
 	if (!display || !display->panel) {
 		DSI_ERR("invalid display/panel\n");
 		return -EINVAL;
 	}
-	meizu_panel = dsi_panel_is_m2391(display->panel);
-	if (meizu_panel)
-		mutex_lock(&display->display_lock);
 
 	switch (power_mode) {
 	case SDE_MODE_DPMS_LP1:
 		rc = dsi_panel_set_lp1(display->panel);
-		if (dsi_panel_is_m2391(display->panel)) {
-			display->meizu_aod_light_mode = 2;
-			display->meizu_aod_requested = true;
-		}
 		break;
 	case SDE_MODE_DPMS_LP2:
-		if (!dsi_panel_is_m2391(display->panel))
-			rc = dsi_panel_set_lp2(display->panel);
+		rc = dsi_panel_set_lp2(display->panel);
 		break;
 	case SDE_MODE_DPMS_ON:
 		if ((display->panel->power_mode == SDE_MODE_DPMS_LP1) ||
-			(display->panel->power_mode == SDE_MODE_DPMS_LP2)) {
+			(display->panel->power_mode == SDE_MODE_DPMS_LP2))
 			rc = dsi_panel_set_nolp(display->panel);
-			if (dsi_panel_is_m2391(display->panel)) {
-				display->meizu_aod_light_mode = 2;
-				display->meizu_aod_requested = false;
-			}
-		}
 		break;
 	case SDE_MODE_DPMS_OFF:
 	default:
-		goto unlock;
+		return rc;
 	}
 
 	SDE_EVT32(display->panel->power_mode, power_mode, rc);
@@ -1684,9 +1367,6 @@ int dsi_display_set_power(struct drm_connector *connector,
 	if (!rc)
 		display->panel->power_mode = power_mode;
 
-unlock:
-	if (meizu_panel)
-		mutex_unlock(&display->display_lock);
 	return rc;
 }
 
@@ -2287,7 +1967,7 @@ static int dsi_display_debugfs_init(struct dsi_display *display)
 	char secondary_panel_str[] = "_secondary";
 	int i;
 
-	strscpy(panel_name, display->name, SEC_PANEL_NAME_MAX_LEN);
+	strlcpy(panel_name, display->name, SEC_PANEL_NAME_MAX_LEN);
 	if (strcmp(display->display_type, "secondary") == 0)
 		strlcat(panel_name, secondary_panel_str, SEC_PANEL_NAME_MAX_LEN);
 
@@ -2949,7 +2629,7 @@ static int dsi_display_parse_boot_display_selection(void)
 	int i, j;
 
 	for (i = 0; i < MAX_DSI_ACTIVE_DISPLAY; i++) {
-		strscpy(disp_buf, boot_displays[i].boot_param,
+		strlcpy(disp_buf, boot_displays[i].boot_param,
 			MAX_CMDLINE_PARAM_LEN);
 
 		pos = strnstr(disp_buf, ":", strlen(disp_buf));
@@ -3123,7 +2803,7 @@ static int dsi_display_phy_pll_disable(struct dsi_display *display)
 	return dsi_phy_pll_toggle(m_ctrl->phy, false);
 }
 
-static int dsi_display_phy_pll_toggle(void *priv, bool prepare)
+int dsi_display_phy_pll_toggle(void *priv, bool prepare)
 {
 	struct dsi_display *display = priv;
 
@@ -3141,7 +2821,7 @@ static int dsi_display_phy_pll_toggle(void *priv, bool prepare)
 		return dsi_display_phy_pll_disable(display);
 }
 
-static int dsi_display_phy_configure(void *priv, bool commit)
+int dsi_display_phy_configure(void *priv, bool commit)
 {
 	int rc = 0;
 	struct dsi_display *display = priv;
@@ -3718,8 +3398,6 @@ int dsi_host_transfer_sub(struct mipi_dsi_host *host, struct dsi_cmd_desc *cmd)
 	}
 
 	display = to_dsi_display(host);
-	if (dsi_panel_is_m2391(display->panel) && dsi_meizu_log_enabled(BIT(0)))
-		dsi_meizu_log_command(cmd);
 
 	/* Avoid sending DCS commands when ESD recovery is pending */
 	if (atomic_read(&display->panel->esd_recovery_pending)) {
@@ -3830,9 +3508,6 @@ static int dsi_display_mipi_host_deinit(struct dsi_display *display)
 	struct mipi_dsi_host *host = &display->host;
 
 	mipi_dsi_host_unregister(host);
-	if (display->post_cmd_tx_workq)
-		flush_workqueue(display->post_cmd_tx_workq);
-	dsi_host_free_cmd_tx_buffer(display);
 
 	host->dev = NULL;
 	host->ops = NULL;
@@ -4777,7 +4452,7 @@ static bool dsi_display_is_seamless_dfps_possible(
 	return true;
 }
 
-static void dsi_display_update_byte_intf_div(struct dsi_display *display)
+void dsi_display_update_byte_intf_div(struct dsi_display *display)
 {
 	struct dsi_host_common_cfg *config;
 	struct dsi_display_ctrl *m_ctrl;
@@ -6159,8 +5834,6 @@ static int dsi_display_bind(struct device *dev,
 
 
 	msm_register_vm_event(master, dev, &vm_event_ops, (void *)display);
-	if (dsi_display_meizu_register_bark(display))
-		DSI_ERR("failed to register Meizu power-key bark callback\n");
 
 	goto error;
 
@@ -6209,7 +5882,6 @@ static void dsi_display_unbind(struct device *dev,
 		return;
 	}
 
-	dsi_display_meizu_unregister_bark(display);
 	mutex_lock(&display->display_lock);
 
 	rc = dsi_display_mipi_host_deinit(display);
@@ -6290,18 +5962,7 @@ static int dsi_display_init(struct dsi_display *display)
 	rc = component_add(&pdev->dev, &dsi_display_comp_ops);
 	if (rc)
 		DSI_ERR("component add failed, rc=%d\n", rc);
-	else if (dsi_display_meizu_sysfs_init(display))
-		DSI_ERR("failed to create Meizu display sysfs group\n");
 
-	if (!rc) {
-		mutex_lock(&meizu_display_registry_lock);
-		if (!strcmp(display->display_type, "primary") &&
-			(!meizu_public_primary || meizu_public_primary == display))
-			WRITE_ONCE(meizu_public_primary, display);
-		else if (!strcmp(display->display_type, "secondary"))
-			WRITE_ONCE(meizu_public_secondary, display);
-		mutex_unlock(&meizu_display_registry_lock);
-	}
 	DSI_DEBUG("component add success: %s\n", display->name);
 end:
 	return rc;
@@ -6448,44 +6109,21 @@ end:
 	return rc;
 }
 
-void dsi_display_dev_remove(struct platform_device *pdev)
+int dsi_display_dev_remove(struct platform_device *pdev)
 {
-	int i;
+	int rc = 0, i = 0;
 	struct dsi_display *display;
 	struct dsi_display_ctrl *ctrl;
 
 	if (!pdev) {
 		DSI_ERR("Invalid device\n");
-		return;
+		return -EINVAL;
 	}
 
 	display = platform_get_drvdata(pdev);
 	if (!display || !display->panel_node) {
 		DSI_ERR("invalid display\n");
-		return;
-	}
-
-	dsi_display_meizu_unregister_bark(display);
-	mutex_lock(&meizu_display_registry_lock);
-	if (meizu_public_primary == display) WRITE_ONCE(meizu_public_primary, NULL);
-	if (meizu_public_secondary == display) WRITE_ONCE(meizu_public_secondary, NULL);
-	mutex_unlock(&meizu_display_registry_lock);
-
-	/* Release callbacks before the existing explicit devm_kfree(display). */
-	if (display->meizu_sysfs_kobj) {
-		devm_remove_action_nowarn(&pdev->dev, dsi_display_meizu_remove_kernel_sysfs,
-			display);
-		dsi_display_meizu_remove_kernel_sysfs(display);
-	}
-	if (display->meizu_sysfs_link_registered) {
-		devm_remove_action_nowarn(&pdev->dev, dsi_display_meizu_remove_link, NULL);
-		dsi_display_meizu_remove_link(NULL);
-		display->meizu_sysfs_link_registered = false;
-	}
-	if (display->meizu_sysfs_group_created) {
-		devm_remove_action_nowarn(&pdev->dev, dsi_display_meizu_remove_attr_group, &pdev->dev);
-		dsi_display_meizu_remove_attr_group(&pdev->dev);
-		display->meizu_sysfs_group_created = false;
+		return -EINVAL;
 	}
 
 	/* decrement ref count */
@@ -6507,6 +6145,7 @@ void dsi_display_dev_remove(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, NULL);
 	devm_kfree(&pdev->dev, display);
+	return rc;
 }
 
 int dsi_display_get_num_of_displays(void)
@@ -6968,7 +6607,7 @@ int dsi_display_drm_ext_bridge_init(struct dsi_display *display,
 		struct drm_encoder *encoder, struct drm_connector *connector)
 {
 	struct drm_device *drm;
-	struct drm_bridge *bridge __free(drm_bridge_put) = NULL;
+	struct drm_bridge *bridge;
 	struct drm_bridge *ext_bridge;
 	struct drm_connector *ext_conn;
 	struct sde_connector *sde_conn;
@@ -7208,7 +6847,7 @@ int dsi_display_get_mode_count(struct dsi_display *display,
 	return 0;
 }
 
-static void dsi_display_adjust_mode_timing(struct dsi_display *display,
+void dsi_display_adjust_mode_timing(struct dsi_display *display,
 			struct dsi_display_mode *dsi_mode,
 			int lanes, int bpp)
 {
@@ -7436,7 +7075,7 @@ void dsi_display_put_mode(struct dsi_display *display,
 	dsi_panel_put_mode(mode);
 }
 
-static int dsi_display_get_modes_helper(struct dsi_display *display,
+int dsi_display_get_modes_helper(struct dsi_display *display,
 	struct dsi_display_ctrl *ctrl, u32 timing_mode_count,
 	struct dsi_dfps_capabilities dfps_caps, struct dsi_qsync_capabilities *qsync_caps,
 	struct dsi_dyn_clk_caps *dyn_clk_caps)
@@ -9037,8 +8676,6 @@ int dsi_display_enable(struct dsi_display *display)
 	 * resource/trusted vm and hence we return early
 	 */
 	if (is_skip_op_required(display)) {
-		bool splash_dms = display->is_cont_splash_enabled &&
-			(display->panel->cur_mode->dsi_mode_flags & DSI_MODE_FLAG_DMS);
 
 		dsi_display_config_ctrl_for_cont_splash(display);
 
@@ -9050,29 +8687,11 @@ int dsi_display_enable(struct dsi_display *display)
 		}
 
 		display->panel->panel_initialized = true;
-		if (!splash_dms) {
-			DSI_DEBUG("cont splash enabled, display enable not required\n");
-			dsi_display_panel_id_notification(display);
+		DSI_DEBUG("cont splash enabled, display enable not required\n");
+		dsi_display_panel_id_notification(display);
 
-			return 0;
-		}
-
-		/*
-		 * Continuous splash handoff requested a DMS resolution/timing
-		 * switch from the bootloader mode. Now that splash resources
-		 * are released, update controller timing and resync FIFO, then
-		 * fall through to send DSC PPS and panel switch commands.
-		 */
-		mutex_lock(&display->display_lock);
-		rc = dsi_display_ctrl_update(display);
-		if (rc)
-			DSI_ERR("[%s] cont_splash DMS ctrl update failed, rc=%d\n",
-				display->name, rc);
-		dsi_display_toggle_resync_fifo(display);
-		mutex_unlock(&display->display_lock);
+		return 0;
 	}
-
-	if (dsi_panel_is_m2391(display->panel)) display_set_power_status(1);
 
 	mutex_lock(&display->display_lock);
 
@@ -9234,7 +8853,7 @@ static void dsi_display_handle_poms_te(struct work_struct *work)
 	}
 
 	dsi = &panel->mipi_device;
-	rc = mipi_dsi_dcs_write(dsi, MIPI_DCS_SET_TEAR_OFF, NULL, 0);
+	rc = mipi_dsi_dcs_set_tear_off(dsi);
 
 error:
 	mutex_unlock(&panel->panel_lock);
@@ -9348,7 +8967,7 @@ int dsi_display_update_dyn_bit_clk(struct dsi_display *display,
 		DSI_DEBUG("dynamic bit clock rate cleared\n");
 		return 0;
 	} else if (display->dyn_bit_clk < mode->priv_info->min_dsi_clk_hz) {
-		DSI_ERR("dynamic bit clock rate %u smaller than minimum value:%llu\n",
+		DSI_ERR("dynamic bit clock rate %llu smaller than minimum value:%llu\n",
 				display->dyn_bit_clk, mode->priv_info->min_dsi_clk_hz);
 		return -EINVAL;
 	}
