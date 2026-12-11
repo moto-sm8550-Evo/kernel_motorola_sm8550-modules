@@ -17,11 +17,11 @@
  * this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <linux/qcom-dma-mapping.h>
+#include <linux/dma-map-ops.h>
 #include <linux/spinlock.h>
 #include <linux/shmem_fs.h>
+#include <linux/vmalloc.h>
 #include <linux/dma-buf.h>
-#include <linux/pfn_t.h>
 #include <linux/version.h>
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0))
 #include <linux/ion.h>
@@ -35,7 +35,13 @@
 #define GUARD_BYTES (BIT(8) - 1)
 #define ALIGNED_OFFSET (U32_MAX & ~(GUARD_BYTES))
 
+/* Serializes changes to bank membership, including objects about to be
+ * destroyed. Take before the GEM object lock. Client callbacks run unlocked.
+ */
+static DEFINE_MUTEX(iova_lock);
+
 static void msm_gem_vunmap_locked(struct drm_gem_object *obj);
+static void put_pages(struct drm_gem_object *obj);
 
 
 static dma_addr_t physaddr(struct drm_gem_object *obj)
@@ -85,7 +91,6 @@ static struct page **get_pages_vram(struct drm_gem_object *obj, int npages)
 static struct page **get_pages(struct drm_gem_object *obj)
 {
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
-	struct device *aspace_dev;
 
 	if (obj->import_attach)
 		return msm_obj->pages;
@@ -114,29 +119,12 @@ static struct page **get_pages(struct drm_gem_object *obj)
 
 			DISP_DEV_ERR(dev->dev, "failed to allocate sgt\n");
 			msm_obj->sgt = NULL;
+			put_pages(obj);
 			return ptr;
 		}
 
-		if (msm_obj->vram_node) {
-			goto end;
-		/*
-		 * For non-cached buffers, ensure the new pages are clean
-		 * because display controller, GPU, etc. are not coherent
-		 */
-		} else if (msm_obj->flags & (MSM_BO_WC|MSM_BO_UNCACHED)) {
-			aspace_dev = msm_gem_get_aspace_device(msm_obj->aspace);
-			if (aspace_dev) {
-				dma_map_sg(aspace_dev, msm_obj->sgt->sgl,
-					msm_obj->sgt->nents, DMA_BIDIRECTIONAL);
-				/* mark the buffer as external buffer */
-				msm_obj->flags |= MSM_BO_EXTBUF;
-			} else {
-				DRM_ERROR("failed to get aspace_device\n");
-			}
-		}
 	}
 
-end:
 	return msm_obj->pages;
 }
 
@@ -160,6 +148,7 @@ static void put_pages(struct drm_gem_object *obj)
 		if (msm_obj->sgt) {
 			sg_free_table(msm_obj->sgt);
 			kfree(msm_obj->sgt);
+			msm_obj->sgt = NULL;
 		}
 
 		if (use_pages(obj))
@@ -195,37 +184,41 @@ void msm_gem_put_pages(struct drm_gem_object *obj)
 
 void msm_gem_sync(struct drm_gem_object *obj)
 {
-	struct msm_gem_object *msm_obj;
-	struct device *aspace_dev;
+	struct msm_gem_object *bo = to_msm_bo(obj);
+	struct msm_gem_vma *vma;
 
-	if (!obj)
-		return;
+	mutex_lock(&bo->lock);
+	list_for_each_entry(vma, &bo->vmas, list) {
+		struct device *dev = msm_gem_get_aspace_device(vma->aspace);
 
-	msm_obj = to_msm_bo(obj);
-
-	if (msm_obj->vram_node)
-		return;
-	/*
-	 * dma_sync_sg_for_device synchronises a single contiguous or
-	 * scatter/gather mapping for the CPU and device.
-	 */
-	aspace_dev = msm_gem_get_aspace_device(msm_obj->aspace);
-	if (aspace_dev)
-		dma_sync_sg_for_device(aspace_dev, msm_obj->sgt->sgl,
-				msm_obj->sgt->nents, DMA_BIDIRECTIONAL);
-	else
-		DRM_ERROR("failed to get aspace_device\n");
+		if (dev && vma->sgt)
+			dma_sync_sgtable_for_device(dev, vma->sgt, DMA_BIDIRECTIONAL);
+	}
+	mutex_unlock(&bo->lock);
 }
 
 
-int msm_gem_mmap_obj(struct drm_gem_object *obj,
+static int msm_gem_mmap_obj(struct drm_gem_object *obj,
 		struct vm_area_struct *vma)
 {
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
 
-	vma->vm_flags &= ~VM_PFNMAP;
-	vma->vm_flags |= VM_MIXEDMAP;
+	if (obj->import_attach) {
+		int ret;
 
+		vma->vm_private_data = NULL;
+		vma->vm_ops = NULL;
+		ret = dma_buf_mmap(obj->import_attach->dmabuf, vma, 0);
+		if (!ret)
+			drm_gem_object_put(obj);
+		return ret;
+	}
+
+	if (is_cow_mapping(vma->vm_flags))
+		return -EINVAL;
+
+	vma->vm_pgoff -= drm_vma_node_start(&obj->vma_node);
+	vm_flags_set(vma, VM_MIXEDMAP | VM_DONTEXPAND | VM_DONTDUMP);
 	if (msm_obj->flags & MSM_BO_WC) {
 		vma->vm_page_prot = pgprot_writecombine(vm_get_page_prot(vma->vm_flags));
 	} else if (msm_obj->flags & MSM_BO_UNCACHED) {
@@ -236,28 +229,13 @@ int msm_gem_mmap_obj(struct drm_gem_object *obj,
 		 * address_space (so unmap_mapping_range does what we want,
 		 * in particular in the case of mmap'd dmabufs)
 		 */
-		fput(vma->vm_file);
-		get_file(obj->filp);
-		vma->vm_pgoff = 0;
-		vma->vm_file  = obj->filp;
+		if (obj->filp)
+			vma_set_file(vma, obj->filp);
 
 		vma->vm_page_prot = vm_get_page_prot(vma->vm_flags);
 	}
 
 	return 0;
-}
-
-int msm_gem_mmap(struct file *filp, struct vm_area_struct *vma)
-{
-	int ret;
-
-	ret = drm_gem_mmap(filp, vma);
-	if (ret) {
-		DBG("mmap failed: %d", ret);
-		return ret;
-	}
-
-	return msm_gem_mmap_obj(vma->vm_private_data, vma);
 }
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
@@ -297,15 +275,18 @@ vm_fault_t msm_gem_fault(struct vm_fault *vmf)
 		goto out_unlock;
 	}
 
-	/* We don't use vmf->pgoff since that has the fake offset: */
-	pgoff = (vmf->address - vma->vm_start) >> PAGE_SHIFT;
+	pgoff = vmf->pgoff;
+	if (pgoff >= obj->size >> PAGE_SHIFT) {
+		ret = VM_FAULT_SIGBUS;
+		goto out_unlock;
+	}
 
 	pfn = page_to_pfn(pages[pgoff]);
 
 	VERB("Inserting %pK pfn %lx, pa %lx", (void *)vmf->address,
 			pfn, pfn << PAGE_SHIFT);
 
-	ret = vmf_insert_mixed(vma, vmf->address, __pfn_to_pfn_t(pfn, PFN_DEV));
+	ret = vmf_insert_mixed(vma, vmf->address, pfn);
 out_unlock:
 	mutex_unlock(&msm_obj->lock);
 out:
@@ -343,25 +324,6 @@ uint64_t msm_gem_mmap_offset(struct drm_gem_object *obj)
 	return offset;
 }
 
-dma_addr_t msm_gem_get_dma_addr(struct drm_gem_object *obj)
-{
-	struct msm_gem_object *msm_obj = to_msm_bo(obj);
-	struct sg_table *sgt;
-
-	if (!msm_obj->sgt) {
-		sgt = dma_buf_map_attachment(obj->import_attach,
-						DMA_BIDIRECTIONAL);
-		if (IS_ERR_OR_NULL(sgt)) {
-			DRM_ERROR("dma_buf_map_attachment failure, err=%ld\n",
-					PTR_ERR(sgt));
-			return 0;
-		}
-		msm_obj->sgt = sgt;
-	}
-
-	return sg_phys(msm_obj->sgt->sgl);
-}
-
 static struct msm_gem_vma *add_vma(struct drm_gem_object *obj,
 		struct msm_gem_address_space *aspace)
 {
@@ -375,8 +337,12 @@ static struct msm_gem_vma *add_vma(struct drm_gem_object *obj,
 		return ERR_PTR(-ENOMEM);
 
 	vma->aspace = aspace;
-	msm_obj->aspace = aspace;
-
+	vma->object = msm_obj;
+	INIT_LIST_HEAD(&vma->active);
+	if (aspace) {
+		kref_get(&aspace->kref);
+		list_add_tail(&vma->active, &aspace->active_list);
+	}
 	list_add_tail(&vma->list, &msm_obj->vmas);
 
 	return vma;
@@ -403,260 +369,213 @@ static void del_vma(struct msm_gem_vma *vma)
 	if (!vma)
 		return;
 
+	list_del(&vma->active);
 	list_del(&vma->list);
+	msm_gem_address_space_put(vma->aspace);
 	kfree(vma);
 }
 
-/* Called with msm_obj->lock locked */
-static void
-put_iova(struct drm_gem_object *obj)
+static void unmap_vma(struct msm_gem_vma *vma)
 {
-	struct msm_gem_object *msm_obj = to_msm_bo(obj);
-	struct msm_gem_vma *vma, *tmp;
+	struct msm_gem_object *bo = vma->object;
 
-	WARN_ON(!mutex_is_locked(&msm_obj->lock));
-
-	list_for_each_entry_safe(vma, tmp, &msm_obj->vmas, list) {
-		msm_gem_unmap_vma(vma->aspace, vma, msm_obj->sgt,
-				msm_obj->flags);
-		/*
-		 * put_iova removes the domain connected to the obj which makes
-		 * the aspace inaccessible. Store the aspace, as it is used to
-		 * update the active_list during gem_free_obj and gem_purge.
-		 */
-		msm_obj->aspace = vma->aspace;
-		del_vma(vma);
+	if (!vma->sgt)
+		return;
+	msm_gem_unmap_vma(vma->aspace, vma, vma->sgt, bo->flags);
+	if (vma->attach) {
+		dma_buf_unmap_attachment_unlocked(vma->attach, vma->sgt, DMA_BIDIRECTIONAL);
+		dma_buf_detach(vma->attach->dmabuf, vma->attach);
+		vma->attach = NULL;
+	} else {
+		sg_free_table(vma->sgt);
+		kfree(vma->sgt);
 	}
+	vma->sgt = NULL;
+	vma->iova = 0;
 }
 
-/* get iova, taking a reference.  Should have a matching put */
-static int msm_gem_get_iova_locked(struct drm_gem_object *obj,
-		struct msm_gem_address_space *aspace, uint64_t *iova)
+static int map_vma(struct msm_gem_vma *vma)
 {
-	struct msm_gem_object *msm_obj = to_msm_bo(obj);
-	struct msm_gem_vma *vma;
-	int ret = 0;
+	struct msm_gem_object *bo = vma->object;
+	struct drm_gem_object *obj = &bo->base;
+	struct device *dev = msm_gem_get_aspace_device(vma->aspace);
+	struct sg_table *sgt;
+	int ret;
 
-	WARN_ON(!mutex_is_locked(&msm_obj->lock));
+	if (vma->aspace && !vma->aspace->domain_attached)
+		return -EACCES;
+	if (obj->import_attach) {
+		struct dma_buf *buf = obj->import_attach->dmabuf;
+		struct dma_buf_attachment *attach;
 
-	vma = lookup_vma(obj, aspace);
-
-	if (!vma) {
-		struct page **pages;
-		struct device *dev;
-		struct dma_buf *dmabuf;
-		bool reattach = false;
-		unsigned long dma_map_attrs;
-
-		dev = msm_gem_get_aspace_device(aspace);
-		if ((dev && obj->import_attach) &&
-				((dev != obj->import_attach->dev) ||
-				msm_obj->obj_dirty)) {
-
-			if (of_device_is_compatible(dev->of_node, "qcom,smmu_sde_unsec") &&
-				of_device_is_compatible(obj->import_attach->dev->of_node,
-				"qcom,smmu_sde_sec")) {
-				SDE_EVT32(obj->import_attach->dev, dev, msm_obj->sgt,
-						 msm_obj->obj_dirty);
-				DRM_ERROR("gem obj found mapped to %s, now requesting map on %s",
-					dev_name(obj->import_attach->dev), dev_name(dev));
-				return -EINVAL;
-			}
-
-			dmabuf = obj->import_attach->dmabuf;
-			dma_map_attrs = obj->import_attach->dma_map_attrs;
-
-			DRM_DEBUG("detach nsec-dev:%pK attach sec-dev:%pK\n",
-					obj->import_attach->dev, dev);
-			SDE_EVT32(obj->import_attach->dev, dev, msm_obj->sgt,
-					 msm_obj->obj_dirty);
-
-			if (msm_obj->sgt)
-				dma_buf_unmap_attachment(obj->import_attach,
-					msm_obj->sgt, DMA_BIDIRECTIONAL);
-			dma_buf_detach(dmabuf, obj->import_attach);
-
-			obj->import_attach = dma_buf_attach(dmabuf, dev);
-			if (IS_ERR(obj->import_attach)) {
-				DRM_ERROR("dma_buf_attach failure, err=%ld\n",
-						PTR_ERR(obj->import_attach));
-				ret = PTR_ERR(obj->import_attach);
-				return ret;
-			}
-			/*
-			 * obj->import_attach is created as part of dma_buf_attach.
-			 * Re-apply the dma_map_attr in this case to be in sync
-			 * with iommu_map attrs during map_attachment callback.
-			 */
-			obj->import_attach->dma_map_attrs |= dma_map_attrs;
-			msm_obj->obj_dirty = false;
-			reattach = true;
+		attach = dma_buf_attach(buf, dev ?: obj->import_attach->dev);
+		if (IS_ERR(attach))
+			return PTR_ERR(attach);
+		sgt = dma_buf_map_attachment_unlocked(attach, DMA_BIDIRECTIONAL);
+		if (IS_ERR(sgt)) {
+			dma_buf_detach(buf, attach);
+			return PTR_ERR(sgt);
 		}
+		if (vma->aspace && vma->aspace->mmu->funcs->is_domain_secure) {
+			int ns = 0, secure = 0, direct = 0;
+			bool protected = vma->aspace->mmu->funcs->is_domain_secure(vma->aspace->mmu);
 
-		/* perform delayed import for buffers without existing sgt */
-		if (((msm_obj->flags & MSM_BO_EXTBUF) && !(msm_obj->sgt))
-				|| reattach) {
-			ret = msm_gem_delayed_import(obj);
-			if (ret) {
-				DRM_ERROR("delayed dma-buf import failed %d\n",
-						ret);
-				msm_obj->obj_dirty = true;
-				return ret;
+			/* The exporter pins VM permissions for the duration of this mapping. */
+			ret = msm_fb_obj_get_attrs(obj, &ns, &secure, &direct);
+			if (ret || direct || (protected ? !secure || ns : !ns || secure)) {
+				dma_buf_unmap_attachment_unlocked(attach, sgt, DMA_BIDIRECTIONAL);
+				dma_buf_detach(buf, attach);
+				return ret ?: -EACCES;
 			}
 		}
+		vma->attach = attach;
+	} else {
+		struct page **pages = get_pages(obj);
 
-		vma = add_vma(obj, aspace);
-		if (IS_ERR(vma)) {
-			ret = PTR_ERR(vma);
-			return ret;
-		}
-
-		pages = get_pages(obj);
-		if (IS_ERR(pages)) {
-			ret = PTR_ERR(pages);
-			goto fail;
-		}
-
-		ret = msm_gem_map_vma(aspace, vma, msm_obj->sgt,
-				obj->size >> PAGE_SHIFT,
-				msm_obj->flags);
-		if (ret)
-			goto fail;
+		if (IS_ERR(pages))
+			return PTR_ERR(pages);
+		sgt = drm_prime_pages_to_sg(obj->dev, pages, obj->size >> PAGE_SHIFT);
+		if (IS_ERR(sgt))
+			return PTR_ERR(sgt);
 	}
+	vma->sgt = sgt;
+	if (vma->aspace) {
+		ret = msm_gem_map_vma(vma->aspace, vma, sgt, obj->size >> PAGE_SHIFT, bo->flags);
+	} else {
+		struct scatterlist *sg;
+		phys_addr_t start = sg_phys(sgt->sgl), end = start;
+		int i;
 
-	*iova = vma->iova;
-
-	if (aspace &&  !msm_obj->in_active_list) {
-		mutex_lock(&aspace->list_lock);
-		msm_gem_add_obj_to_aspace_active_list(aspace, obj);
-		mutex_unlock(&aspace->list_lock);
+		/* Direct scanout has no IOMMU to join physical fragments. */
+		ret = -ERANGE;
+		for_each_sgtable_sg(sgt, sg, i) {
+			if (end != sg_phys(sg))
+				break;
+			end += sg->length;
+		}
+		if (end - start >= obj->size && start && end - 1 <= U32_MAX) {
+			vma->iova = start;
+			ret = 0;
+		}
 	}
-
-	return 0;
-
-fail:
-	del_vma(vma);
+	if (ret)
+		unmap_vma(vma);
 	return ret;
 }
 
 int msm_gem_get_iova(struct drm_gem_object *obj,
-		struct msm_gem_address_space *aspace, uint64_t *iova)
+		     struct msm_gem_address_space *aspace, u64 *iova)
 {
-	struct msm_gem_object *msm_obj = to_msm_bo(obj);
-	int ret;
+	struct msm_gem_object *bo = to_msm_bo(obj);
+	struct msm_gem_vma *vma;
+	int ret = 0;
 
-	mutex_lock(&msm_obj->lock);
-	ret = msm_gem_get_iova_locked(obj, aspace, iova);
-	mutex_unlock(&msm_obj->lock);
-
+	mutex_lock(&iova_lock);
+	mutex_lock(&bo->lock);
+	if (aspace && !aspace->domain_attached) {
+		ret = -EACCES;
+		goto out;
+	}
+	vma = lookup_vma(obj, aspace);
+	if (!vma) {
+		vma = add_vma(obj, aspace);
+		if (IS_ERR(vma)) {
+			ret = PTR_ERR(vma);
+			goto out;
+		}
+		ret = map_vma(vma);
+		if (ret) {
+			del_vma(vma);
+			goto out;
+		}
+	}
+	vma->inuse++;
+	*iova = vma->iova;
+out:
+	mutex_unlock(&bo->lock);
+	mutex_unlock(&iova_lock);
 	return ret;
 }
 
-/* get iova without taking a reference, used in places where you have
- * already done a 'msm_gem_get_iova()'.
- */
-uint64_t msm_gem_iova(struct drm_gem_object *obj,
-		struct msm_gem_address_space *aspace)
+u64 msm_gem_iova(struct drm_gem_object *obj, struct msm_gem_address_space *aspace)
 {
-	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+	struct msm_gem_object *bo = to_msm_bo(obj);
+	struct msm_gem_vma *vma;
+	u64 iova;
+
+	mutex_lock(&bo->lock);
+	vma = lookup_vma(obj, aspace);
+	iova = vma ? vma->iova : 0;
+	mutex_unlock(&bo->lock);
+	return iova;
+}
+
+void msm_gem_put_iova(struct drm_gem_object *obj, struct msm_gem_address_space *aspace)
+{
+	struct msm_gem_object *bo = to_msm_bo(obj);
 	struct msm_gem_vma *vma;
 
-	mutex_lock(&msm_obj->lock);
+	mutex_lock(&iova_lock);
+	mutex_lock(&bo->lock);
 	vma = lookup_vma(obj, aspace);
-	mutex_unlock(&msm_obj->lock);
-	WARN_ON(!vma);
-
-	return vma ? vma->iova : 0;
+	if (vma && vma->inuse && !--vma->inuse && &vma->node != bo->vram_node) {
+		unmap_vma(vma);
+		del_vma(vma);
+	}
+	mutex_unlock(&bo->lock);
+	mutex_unlock(&iova_lock);
 }
 
-/*
- * Unpin a iova by updating the reference counts. The memory isn't actually
- * purged until something else (shrinker, mm_notifier, destroy, etc) decides
- * to get rid of it
- */
-void msm_gem_unpin_iova(struct drm_gem_object *obj,
-		struct msm_gem_address_space *aspace)
+void msm_gem_unpin_iova(struct drm_gem_object *obj, struct msm_gem_address_space *aspace)
 {
-	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+	msm_gem_put_iova(obj, aspace);
+}
+
+static void notify_clients(struct msm_gem_address_space *aspace, bool detach)
+{
+	struct aspace_client *client;
+
+	lockdep_assert_held(&aspace->list_lock);
+	list_for_each_entry(client, &aspace->clients, list)
+		client->cb(client->cb_data, detach);
+}
+
+int msm_gem_aspace_domain_attach_detach_update(struct msm_gem_address_space *aspace, bool detach)
+{
 	struct msm_gem_vma *vma;
-
-	mutex_lock(&msm_obj->lock);
-	vma = lookup_vma(obj, aspace);
-
-	if (!WARN_ON(!vma))
-		msm_gem_unmap_vma(vma->aspace, vma, msm_obj->sgt,
-				msm_obj->flags);
-
-	mutex_unlock(&msm_obj->lock);
-}
-
-void msm_gem_put_iova(struct drm_gem_object *obj,
-		struct msm_gem_address_space *aspace)
-{
-	// XXX TODO ..
-	// NOTE: probably don't need a _locked() version.. we wouldn't
-	// normally unmap here, but instead just mark that it could be
-	// unmapped (if the iova refcnt drops to zero), but then later
-	// if another _get_iova_locked() fails we can start unmapping
-	// things that are no longer needed..
-}
-
-void msm_gem_aspace_domain_attach_detach_update(
-		struct msm_gem_address_space *aspace,
-		bool is_detach)
-{
-	struct msm_gem_object *msm_obj;
-	struct drm_gem_object *obj;
-	struct aspace_client *aclient;
-	int ret;
-	uint64_t iova;
-
-	if (!aspace)
-		return;
+	int ret = 0;
 
 	mutex_lock(&aspace->list_lock);
-	if (is_detach) {
-		/* Indicate to clients domain is getting detached */
-		list_for_each_entry(aclient, &aspace->clients, list) {
-			if (aclient->cb)
-				aclient->cb(aclient->cb_data,
-						is_detach);
-		}
-
-		/**
-		 * Unmap active buffers,
-		 * typically clients should do this when the callback is called,
-		 * but this needs to be done for the buffers which are not
-		 * attached to any planes.
-		 */
-		list_for_each_entry(msm_obj, &aspace->active_list, iova_list) {
-			obj = &msm_obj->base;
-			if (obj->import_attach) {
-				mutex_lock(&msm_obj->lock);
-				put_iova(obj);
-				msm_obj->obj_dirty = true;
-				mutex_unlock(&msm_obj->lock);
-			}
-		}
-	} else {
-		/* map active buffers */
-		list_for_each_entry(msm_obj, &aspace->active_list, iova_list) {
-			obj = &msm_obj->base;
-			ret = msm_gem_get_iova(obj, aspace, &iova);
-			if (ret) {
-				mutex_unlock(&aspace->list_lock);
-				return;
-			}
-		}
-
-		/* Indicate to clients domain is attached */
-		list_for_each_entry(aclient, &aspace->clients, list) {
-			if (aclient->cb)
-				aclient->cb(aclient->cb_data,
-						is_detach);
-		}
+	mutex_lock(&iova_lock);
+	WRITE_ONCE(aspace->domain_attached, !detach);
+	if (detach) {
+		mutex_unlock(&iova_lock);
+		notify_clients(aspace, true);
+		mutex_lock(&iova_lock);
 	}
+	list_for_each_entry(vma, &aspace->active_list, active) {
+		mutex_lock(&vma->object->lock);
+		if (detach)
+			unmap_vma(vma);
+		else
+			ret = map_vma(vma);
+		mutex_unlock(&vma->object->lock);
+		if (ret)
+			break;
+	}
+	if (ret) {
+		list_for_each_entry(vma, &aspace->active_list, active) {
+			mutex_lock(&vma->object->lock);
+			unmap_vma(vma);
+			mutex_unlock(&vma->object->lock);
+		}
+		WRITE_ONCE(aspace->domain_attached, false);
+	}
+	mutex_unlock(&iova_lock);
+	if (!ret && !detach)
+		notify_clients(aspace, false);
 	mutex_unlock(&aspace->list_lock);
+	return ret;
 }
 
 int msm_gem_dumb_create(struct drm_file *file, struct drm_device *dev,
@@ -693,7 +612,7 @@ static void *get_vaddr(struct drm_gem_object *obj, unsigned madv)
 {
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
-	struct dma_buf_map map;
+	struct iosys_map map;
 #endif
 	int ret = 0;
 
@@ -722,17 +641,20 @@ static void *get_vaddr(struct drm_gem_object *obj, unsigned madv)
 		}
 
 		if (obj->import_attach) {
-			if (obj->dev && obj->dev->dev && !dev_is_dma_coherent(obj->dev->dev)) {
-				ret = dma_buf_begin_cpu_access(
-					obj->import_attach->dmabuf, DMA_BIDIRECTIONAL);
-				if (ret)
-					goto fail;
-			}
-
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
-			ret = dma_buf_vmap(obj->import_attach->dmabuf, &map);
+			ret = dma_buf_begin_cpu_access(obj->import_attach->dmabuf, DMA_BIDIRECTIONAL);
 			if (ret)
 				goto fail;
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
+			ret = dma_buf_vmap_unlocked(obj->import_attach->dmabuf, &map);
+			if (!ret && map.is_iomem) {
+				dma_buf_vunmap_unlocked(obj->import_attach->dmabuf, &map);
+				ret = -EOPNOTSUPP;
+			}
+			if (ret) {
+				dma_buf_end_cpu_access(obj->import_attach->dmabuf, DMA_BIDIRECTIONAL);
+				goto fail;
+			}
 			msm_obj->vaddr = map.vaddr;
 #else
 			msm_obj->vaddr = dma_buf_vmap(obj->import_attach->dmabuf);
@@ -781,7 +703,7 @@ int msm_gem_madvise(struct drm_gem_object *obj, unsigned madv)
 
 	mutex_lock(&msm_obj->lock);
 
-	WARN_ON(!mutex_is_locked(&obj->dev->struct_mutex));
+	lockdep_assert_held(msm_object_lock(obj->dev));
 
 	if (msm_obj->madv != __MSM_MADV_PURGED)
 		msm_obj->madv = madv;
@@ -797,7 +719,7 @@ static void msm_gem_vunmap_locked(struct drm_gem_object *obj)
 {
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
-	struct dma_buf_map map = DMA_BUF_MAP_INIT_VADDR(msm_obj->vaddr);
+	struct iosys_map map = IOSYS_MAP_INIT_VADDR(msm_obj->vaddr);
 #endif
 
 	WARN_ON(!mutex_is_locked(&msm_obj->lock));
@@ -807,7 +729,7 @@ static void msm_gem_vunmap_locked(struct drm_gem_object *obj)
 
 	if (obj->import_attach) {
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
-		dma_buf_vunmap(obj->import_attach->dmabuf, &map);
+		dma_buf_vunmap_unlocked(obj->import_attach->dmabuf, &map);
 		dma_buf_end_cpu_access(obj->import_attach->dmabuf, DMA_BIDIRECTIONAL);
 #else
 		dma_buf_vunmap(obj->import_attach->dmabuf, msm_obj->vaddr);
@@ -832,16 +754,15 @@ void msm_gem_vunmap(struct drm_gem_object *obj, enum msm_gem_lock subclass)
 
 int msm_gem_cpu_prep(struct drm_gem_object *obj, uint32_t op, ktime_t *timeout)
 {
-	struct msm_gem_object *msm_obj = to_msm_bo(obj);
 	bool write = !!(op & MSM_PREP_WRITE);
 	unsigned long remain =
 		op & MSM_PREP_NOSYNC ? 0 : timeout_to_jiffies(timeout);
 	long ret;
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
-	ret = dma_resv_wait_timeout(msm_obj->resv, write, true, remain);
+	ret = dma_resv_wait_timeout(obj->resv, dma_resv_usage_rw(write), true, remain);
 #else
-	ret = dma_resv_wait_timeout_rcu(msm_obj->resv, write, true, remain);
+	ret = dma_resv_wait_timeout_rcu(obj->resv, write, true, remain);
 #endif
 	if (ret == 0)
 		return remain == 0 ? -EBUSY : -ETIMEDOUT;
@@ -866,7 +787,7 @@ void msm_gem_free_object(struct drm_gem_object *obj)
 	struct drm_device *dev = obj->dev;
 	struct msm_drm_private *priv = dev->dev_private;
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
-	struct dma_buf_map map = DMA_BUF_MAP_INIT_VADDR(msm_obj->vaddr);
+	struct iosys_map map = IOSYS_MAP_INIT_VADDR(msm_obj->vaddr);
 #endif
 
 	/* object should not be on active list: */
@@ -876,23 +797,24 @@ void msm_gem_free_object(struct drm_gem_object *obj)
 	list_del(&msm_obj->mm_list);
 	mutex_unlock(&priv->mm_lock);
 
+	mutex_lock(&iova_lock);
 	mutex_lock(&msm_obj->lock);
+	{
+		struct msm_gem_vma *vma, *next;
 
-	put_iova(obj);
-	if (msm_obj->aspace) {
-		mutex_lock(&msm_obj->aspace->list_lock);
-		msm_gem_remove_obj_from_aspace_active_list(msm_obj->aspace,
-				obj);
-		mutex_unlock(&msm_obj->aspace->list_lock);
+		list_for_each_entry_safe(vma, next, &msm_obj->vmas, list) {
+			unmap_vma(vma);
+			if (&vma->node != msm_obj->vram_node)
+				del_vma(vma);
+		}
 	}
+	mutex_unlock(&iova_lock);
 
 	if (obj->import_attach) {
-		if (msm_obj->vaddr)
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
-			dma_buf_vunmap(obj->import_attach->dmabuf, &map);
-#else
-			dma_buf_vunmap(obj->import_attach->dmabuf, msm_obj->vaddr);
-#endif
+		if (msm_obj->vaddr) {
+			dma_buf_vunmap_unlocked(obj->import_attach->dmabuf, &map);
+			dma_buf_end_cpu_access(obj->import_attach->dmabuf, DMA_BIDIRECTIONAL);
+		}
 
 		/* Don't drop the pages for imported dmabuf, as they are not
 		 * ours, just free the array we allocated:
@@ -904,10 +826,9 @@ void msm_gem_free_object(struct drm_gem_object *obj)
 	} else {
 		msm_gem_vunmap_locked(obj);
 		put_pages(obj);
+		if (msm_obj->vram_node)
+			del_vma(container_of(msm_obj->vram_node, struct msm_gem_vma, node));
 	}
-
-	if (msm_obj->resv == &msm_obj->_resv)
-		dma_resv_fini(msm_obj->resv);
 
 	drm_gem_object_release(obj);
 
@@ -954,6 +875,7 @@ static const struct drm_gem_object_funcs msm_gem_object_funcs = {
 	.vmap = msm_gem_prime_vmap,
 	.vunmap = msm_gem_prime_vunmap,
 	.vm_ops = &vm_ops,
+	.mmap = msm_gem_mmap_obj,
 };
 #endif
 
@@ -994,22 +916,15 @@ static int msm_gem_new_impl(struct drm_device *dev,
 	msm_obj->flags = flags;
 	msm_obj->madv = MSM_MADV_WILLNEED;
 
-	if (resv) {
-		msm_obj->resv = resv;
-	} else {
-		msm_obj->resv = &msm_obj->_resv;
-		dma_resv_init(msm_obj->resv);
-	}
+	msm_obj->base.resv = resv;
 
 	INIT_LIST_HEAD(&msm_obj->submit_entry);
+	INIT_LIST_HEAD(&msm_obj->mm_list);
 	INIT_LIST_HEAD(&msm_obj->vmas);
-	INIT_LIST_HEAD(&msm_obj->iova_list);
 	msm_obj->aspace = msm_gem_smmu_address_space_get(dev,
 			MSM_SMMU_DOMAIN_UNSECURE);
 	if (IS_ERR(msm_obj->aspace))
 		msm_obj->aspace = NULL;
-	msm_obj->in_active_list = false;
-	msm_obj->obj_dirty = false;
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0))
 	mutex_lock(&priv->mm_lock);
@@ -1040,7 +955,7 @@ static struct drm_gem_object *_msm_gem_new(struct drm_device *dev,
 
 	size = PAGE_ALIGN(size);
 
-	if (!iommu_present(&platform_bus_type))
+	if (!priv->has_iommu)
 		use_vram = true;
 	else if ((flags & (MSM_BO_STOLEN | MSM_BO_SCANOUT)) && priv->vram.size)
 		use_vram = true;
@@ -1068,6 +983,7 @@ static struct drm_gem_object *_msm_gem_new(struct drm_device *dev,
 		struct msm_gem_vma *vma;
 		struct page **pages;
 
+		drm_gem_private_object_init(dev, obj, size);
 		mutex_lock(&msm_obj->lock);
 
 		vma = add_vma(obj, NULL);
@@ -1077,9 +993,7 @@ static struct drm_gem_object *_msm_gem_new(struct drm_device *dev,
 			goto fail;
 		}
 
-		to_msm_bo(obj)->vram_node = &vma->node;
-
-		drm_gem_private_object_init(dev, obj, size);
+		msm_obj->vram_node = &vma->node;
 
 		pages = get_pages(obj);
 		if (IS_ERR(pages)) {
@@ -1129,46 +1043,6 @@ struct drm_gem_object *msm_gem_new(struct drm_device *dev,
 }
 #endif
 
-int msm_gem_delayed_import(struct drm_gem_object *obj)
-{
-	struct dma_buf_attachment *attach;
-	struct sg_table *sgt;
-	struct msm_gem_object *msm_obj;
-	int ret = 0;
-
-	if (!obj) {
-		DRM_ERROR("NULL drm gem object\n");
-		return -EINVAL;
-	}
-
-	msm_obj = to_msm_bo(obj);
-
-	if (!obj->import_attach) {
-		DRM_ERROR("NULL dma_buf_attachment in drm gem object\n");
-		return -EINVAL;
-	}
-
-	attach = obj->import_attach;
-	attach->dma_map_attrs |= DMA_ATTR_DELAYED_UNMAP;
-
-	/*
-	 * dma_buf_map_attachment will call dma_map_sg for ion buffer
-	 * mapping, and iova will get mapped when the function returns.
-	 */
-	sgt = dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
-	if (IS_ERR(sgt)) {
-		ret = PTR_ERR(sgt);
-		DRM_ERROR("dma_buf_map_attachment failure, err=%d\n",
-				ret);
-		goto fail_import;
-	}
-	msm_obj->sgt = sgt;
-	msm_obj->pages = NULL;
-
-fail_import:
-	return ret;
-}
-
 struct drm_gem_object *msm_gem_import(struct drm_device *dev,
 		struct dma_buf *dmabuf, struct sg_table *sgt)
 {
@@ -1177,10 +1051,11 @@ struct drm_gem_object *msm_gem_import(struct drm_device *dev,
 #endif
 	struct msm_gem_object *msm_obj;
 	struct drm_gem_object *obj = NULL;
-	uint32_t size;
+	size_t size = PAGE_ALIGN(dmabuf->size);
 	int ret;
 
-	size = PAGE_ALIGN(dmabuf->size);
+	if (!size || size > U32_MAX)
+		return ERR_PTR(-E2BIG);
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
 	ret = msm_gem_new_impl(dev, size, MSM_BO_WC, dmabuf->resv, &obj);
@@ -1196,16 +1071,6 @@ struct drm_gem_object *msm_gem_import(struct drm_device *dev,
 	mutex_lock(&msm_obj->lock);
 	msm_obj->sgt = sgt;
 	msm_obj->pages = NULL;
-	/*
-	 * 1) If sg table is NULL, user should call msm_gem_delayed_import
-	 * to add back the sg table to the drm gem object.
-	 *
-	 * 2) Add buffer flag unconditionally for all import cases.
-	 *    # Cached buffer will be attached immediately hence sgt will
-	 *      be available upon gem obj creation.
-	 *    # Un-cached buffer will follow delayed attach hence sgt
-	 *      will be NULL upon gem obj creation.
-	 */
 	msm_obj->flags |= MSM_BO_EXTBUF;
 
 	mutex_unlock(&msm_obj->lock);
@@ -1340,12 +1205,12 @@ int msm_gem_get_buffer(struct drm_gem_object *gem,
 		goto exit;
 	}
 
-	msm_gem_smmu_address_space_get(dev, MSM_SMMU_DOMAIN_UNSECURE);
+	msm_gem->aspace = msm_gem_smmu_address_space_get(dev, MSM_SMMU_DOMAIN_UNSECURE);
 
 	if (PTR_ERR(msm_gem->aspace) == -ENODEV) {
-		DRM_DEBUG("IOMMU not present, relying on VRAM.");
+		msm_gem->aspace = NULL;
 	} else if (IS_ERR_OR_NULL(msm_gem->aspace)) {
-		ret = PTR_ERR(msm_gem->aspace);
+		ret = msm_gem->aspace ? PTR_ERR(msm_gem->aspace) : -ENODEV;
 		DRM_ERROR("failed to get aspace");
 		goto exit;
 	}
@@ -1356,8 +1221,9 @@ int msm_gem_get_buffer(struct drm_gem_object *gem,
 		goto exit;
 	}
 
-	msm_gem_get_vaddr(gem);
-	if (IS_ERR_OR_NULL(msm_gem->vaddr)) {
+	if (IS_ERR_OR_NULL(msm_gem_get_vaddr(gem))) {
+		msm_gem_put_iova(gem, msm_gem->aspace);
+		ret = -ENOMEM;
 		DRM_ERROR("failed to get vaddr");
 		goto exit;
 	}
@@ -1369,7 +1235,5 @@ int msm_gem_get_buffer(struct drm_gem_object *gem,
 	return 0;
 
 exit:
-	msm_gem_put_buffer(gem);
-
 	return ret;
 }

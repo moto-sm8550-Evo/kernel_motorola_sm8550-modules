@@ -1,0 +1,9 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/phy/qualcomm -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += phy-qcom-eusb2-repeater.o
+obj-m += phy-qcom-qmp-combo.o
+obj-m += phy-qcom-qmp-ufs.o
+obj-m += phy-qcom-qmp-usb.o
+obj-m += phy-qcom-qmp-usbc.o
+obj-m += phy-qcom-ufs-qmp-v4-kalama.o
+obj-m += phy-qcom-ufs.o
+ccflags-y += -include $(src)/../soc_config.h

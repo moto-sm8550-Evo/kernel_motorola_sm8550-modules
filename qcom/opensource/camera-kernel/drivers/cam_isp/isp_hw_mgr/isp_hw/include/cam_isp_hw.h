@@ -448,15 +448,15 @@ struct cam_isp_hw_get_cmd_update {
  *
  * @Brief:        update the dual isp striping configuration.
  *
- * @ split_id:    spilt id to inform left or rifht
  * @ res:         resource node
- * @ dual_cfg:    dual isp configuration
+ * @ stripes:     validated stripe records for this port and split
+ * @ num_stripes: number of available records
  *
  */
 struct cam_isp_hw_dual_isp_update_args {
-	enum cam_isp_hw_split_id         split_id;
-	struct cam_isp_resource_node    *res;
-	struct cam_isp_dual_config      *dual_cfg;
+	struct cam_isp_resource_node *res;
+	const struct cam_isp_dual_stripe_config *stripes;
+	unsigned int num_stripes;
 };
 
 /*

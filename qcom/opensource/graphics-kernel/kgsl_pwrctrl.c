@@ -4,7 +4,7 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
-#include <linux/clk/qcom.h>
+#include <linux/clk/qcom-kalama.h>
 #include <linux/interconnect.h>
 #include <linux/iopoll.h>
 #include <linux/of_device.h>
@@ -1322,16 +1322,33 @@ int kgsl_pwrctrl_enable_cx_gdsc(struct kgsl_device *device)
 	if (IS_ERR_OR_NULL(regulator))
 		return 0;
 
+	if (!pwr->rpm_active) {
+		ret = pm_runtime_get_sync(&device->pdev->dev);
+		if (ret < 0) {
+			pm_runtime_put_noidle(&device->pdev->dev);
+			dev_err(device->dev,
+				"Runtime PM: Unable to resume suppliers for CX, rc = %d\n",
+				ret);
+			return ret;
+		}
+		pwr->rpm_active = true;
+	}
+
 	ret = wait_for_completion_timeout(&pwr->cx_gdsc_gate, msecs_to_jiffies(5000));
 	if (!ret) {
-		dev_err(device->dev, "GPU CX wait timeout. Dumping CX votes:\n");
-		/* Dump the cx regulator consumer list */
-		qcom_clk_dump(NULL, regulator, false);
+		dev_err(device->dev, "GPU CX wait timed out, regulator enabled=%d\n",
+			regulator_is_enabled(regulator));
 	}
 
 	ret = regulator_enable(regulator);
-	if (ret)
+	if (ret) {
 		dev_err(device->dev, "Failed to enable CX regulator: %d\n", ret);
+		if (pwr->rpm_active) {
+			pwr->rpm_active = false;
+			pm_runtime_put(&device->pdev->dev);
+		}
+		return ret;
+	}
 
 	kgsl_mmu_send_tlb_hint(&device->mmu, false);
 	pwr->cx_gdsc_wait = false;
@@ -1355,6 +1372,7 @@ static int kgsl_pwtctrl_enable_gx_gdsc(struct kgsl_device *device)
 void kgsl_pwrctrl_disable_cx_gdsc(struct kgsl_device *device)
 {
 	struct regulator *regulator = device->pwrctrl.cx_gdsc;
+	int ret;
 
 	if (IS_ERR_OR_NULL(regulator))
 		return;
@@ -1362,7 +1380,24 @@ void kgsl_pwrctrl_disable_cx_gdsc(struct kgsl_device *device)
 	kgsl_mmu_send_tlb_hint(&device->mmu, true);
 	reinit_completion(&device->pwrctrl.cx_gdsc_gate);
 	device->pwrctrl.cx_gdsc_wait = true;
-	regulator_disable(regulator);
+	ret = regulator_disable(regulator);
+	if (ret) {
+		dev_err(device->dev, "Failed to disable CX regulator: %d\n", ret);
+		return;
+	}
+
+	/* The upstream regulator core completes this vote synchronously.
+	 * Other consumers (notably the SMMU) can keep CX on, in which case
+	 * no REGULATOR_EVENT_DISABLE notification is sent. Do not wait for
+	 * their votes to disappear before the GPU can acquire its next one.
+	 */
+	device->pwrctrl.cx_gdsc_wait = false;
+	complete_all(&device->pwrctrl.cx_gdsc_gate);
+
+	if (device->pwrctrl.rpm_active) {
+		device->pwrctrl.rpm_active = false;
+		pm_runtime_put(&device->pdev->dev);
+	}
 }
 
 static void kgsl_pwrctrl_disable_gx_gdsc(struct kgsl_device *device)
@@ -1447,7 +1482,7 @@ static int kgsl_cx_gdsc_event(struct notifier_block *nb,
 	return 0;
 }
 
-int kgsl_register_gdsc_notifier(struct kgsl_device *device)
+static int kgsl_register_gdsc_notifier(struct kgsl_device *device)
 {
 	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
 
@@ -1510,7 +1545,7 @@ void kgsl_pwrctrl_irq(struct kgsl_device *device, bool state)
 
 static void kgsl_minbw_timer(struct timer_list *t)
 {
-	struct kgsl_pwrctrl *pwr = from_timer(pwr, t, minbw_timer);
+	struct kgsl_pwrctrl *pwr = timer_container_of(pwr, t, minbw_timer);
 	struct kgsl_device *device = container_of(pwr,
 					struct kgsl_device, pwrctrl);
 
@@ -1667,7 +1702,7 @@ int kgsl_pwrctrl_init(struct kgsl_device *device)
 			DEV_PM_QOS_MAX_FREQUENCY,
 			PM_QOS_MAX_FREQUENCY_DEFAULT_VALUE);
 	if (result < 0)
-		dev_err(device->dev, "PM QoS thermal request failed:\n", result);
+		dev_err(device->dev, "PM QoS thermal request failed: %d\n", result);
 
 	for (i = 0; i < pwr->num_pwrlevels; i++) {
 		freq = pwr->pwrlevels[i].gpu_freq;
@@ -1813,7 +1848,7 @@ done:
 
 void kgsl_timer(struct timer_list *t)
 {
-	struct kgsl_device *device = from_timer(device, t, idle_timer);
+	struct kgsl_device *device = timer_container_of(device, t, idle_timer);
 
 	if (device->requested_state != KGSL_STATE_SUSPEND) {
 		kgsl_pwrctrl_request_state(device, KGSL_STATE_SLUMBER);
@@ -1924,13 +1959,13 @@ static int _init(struct kgsl_device *device)
 	case KGSL_STATE_MINBW:
 		fallthrough;
 	case KGSL_STATE_NAP:
-		del_timer_sync(&device->pwrctrl.minbw_timer);
+		timer_delete_sync(&device->pwrctrl.minbw_timer);
 		/* Force power on to do the stop */
 		status = kgsl_pwrctrl_enable(device);
 		fallthrough;
 	case KGSL_STATE_ACTIVE:
 		kgsl_pwrctrl_irq(device, false);
-		del_timer_sync(&device->idle_timer);
+		timer_delete_sync(&device->idle_timer);
 		device->ftbl->stop(device);
 		fallthrough;
 	case KGSL_STATE_AWARE:
@@ -2004,7 +2039,7 @@ static int _wake(struct kgsl_device *device)
 		/* All settings for power level transitions are complete*/
 		pwr->previous_pwrlevel = pwr->active_pwrlevel;
 		kgsl_start_idle_timer(device);
-		del_timer_sync(&device->pwrctrl.minbw_timer);
+		timer_delete_sync(&device->pwrctrl.minbw_timer);
 		break;
 	case KGSL_STATE_AWARE:
 		kgsl_pwrctrl_clk_set_options(device, true);
@@ -2012,7 +2047,7 @@ static int _wake(struct kgsl_device *device)
 		kgsl_pwrctrl_set_state(device, KGSL_STATE_ACTIVE);
 		kgsl_pwrctrl_irq(device, true);
 		kgsl_start_idle_timer(device);
-		del_timer_sync(&device->pwrctrl.minbw_timer);
+		timer_delete_sync(&device->pwrctrl.minbw_timer);
 		break;
 	default:
 		dev_warn(device->dev, "unhandled state %s\n",
@@ -2051,7 +2086,7 @@ _aware(struct kgsl_device *device)
 		fallthrough;
 	case KGSL_STATE_ACTIVE:
 		kgsl_pwrctrl_irq(device, false);
-		del_timer_sync(&device->idle_timer);
+		timer_delete_sync(&device->idle_timer);
 		break;
 	case KGSL_STATE_SLUMBER:
 		status = kgsl_pwrctrl_enable(device);
@@ -2140,8 +2175,8 @@ _slumber(struct kgsl_device *device)
 	case KGSL_STATE_NAP:
 		fallthrough;
 	case KGSL_STATE_MINBW:
-		del_timer_sync(&device->pwrctrl.minbw_timer);
-		del_timer_sync(&device->idle_timer);
+		timer_delete_sync(&device->pwrctrl.minbw_timer);
+		timer_delete_sync(&device->idle_timer);
 		kgsl_pwrctrl_irq(device, false);
 		/* make sure power is on to stop the device*/
 		status = kgsl_pwrctrl_enable(device);

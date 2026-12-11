@@ -5,11 +5,13 @@
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/module.h>
+#include <linux/of_platform.h>
 #include <linux/of_device.h>
 #include <linux/err.h>
 #include <sound/core.h>
 #include <sound/pcm.h>
 #include <sound/soc.h>
+#include "soc_multi_compat.h"
 #include <linux/soc/qcom/msm_ext_display.h>
 
 #define DRV_NAME "HDMI_codec"
@@ -889,11 +891,10 @@ static int msm_ext_disp_audio_codec_rx_plat_probe(
 		ARRAY_SIZE(msm_ext_disp_audio_codec_rx_dais));
 }
 
-static int msm_ext_disp_audio_codec_rx_plat_remove(
+static void msm_ext_disp_audio_codec_rx_plat_remove(
 		struct platform_device *pdev)
 {
 	snd_soc_unregister_component(&pdev->dev);
-	return 0;
 }
 static const struct of_device_id msm_ext_disp_audio_codec_rx_dt_match[] = {
 	{ .compatible = "qcom,msm-ext-disp-audio-codec-rx", },

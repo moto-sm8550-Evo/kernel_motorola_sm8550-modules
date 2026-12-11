@@ -1,0 +1,3 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/i2c/busses -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += i2c-qcom-geni.o
+ccflags-y += -include $(src)/../soc_config.h

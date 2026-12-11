@@ -1,0 +1,5 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/firmware/qcom -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += kalama-shmbridge.o
+obj-m += qcom-scm.o
+qcom-scm-y := qcom_scm.o qcom_scm-smc.o qcom_scm-legacy.o qcom_tzmem.o
+ccflags-y += -include $(src)/../soc_config.h

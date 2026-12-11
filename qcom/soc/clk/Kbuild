@@ -1,0 +1,8 @@
+ccflags-y := -I$(src) -Wno-unused-function -Wno-unused-variable
+obj-m += clk-qcom.o
+clk-qcom-y := common.o clk-regmap.o clk-regmap-vdd.o kalama-cc.o \
+              clk-alpha-pll.o clk-pll.o clk-rcg.o clk-rcg2.o clk-branch.o \
+              clk-regmap-divider.o clk-regmap-mux.o clk-regmap-mux-div.o \
+              clk-regmap-phy-mux.o clk-hfpll.o reset.o gdsc.o
+obj-m += clk-rpmh.o gcc-kalama.o camcc-kalama.o videocc-kalama.o dispcc-kalama.o gpucc-kalama.o tcsrcc-kalama.o
+ccflags-y += -include $(src)/../soc_config.h

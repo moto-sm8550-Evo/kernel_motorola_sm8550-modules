@@ -1,0 +1,4 @@
+ccflags-y := -I$(src) -I$(srctree)/kernel/trace -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += qcom_ipc_logging.o
+qcom_ipc_logging-y := ipc_logging.o ipc_logging_debug.o
+ccflags-y += -include $(src)/../soc_config.h

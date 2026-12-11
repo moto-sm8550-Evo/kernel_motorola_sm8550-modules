@@ -4,12 +4,12 @@
  * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
-#include <linux/clk/qcom.h>
+#include <linux/clk/qcom-kalama.h>
 #include <linux/delay.h>
 #include <linux/firmware.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
-#include <linux/qcom_scm.h>
+#include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/slab.h>
 
 #include "adreno.h"
@@ -2417,7 +2417,7 @@ static bool a5xx_is_hw_collapsible(struct adreno_device *adreno_dev)
 static void a5xx_remove(struct adreno_device *adreno_dev)
 {
 	if (ADRENO_FEATURE(adreno_dev, ADRENO_PREEMPTION))
-		del_timer(&adreno_dev->preempt.timer);
+		timer_delete(&adreno_dev->preempt.timer);
 }
 
 static void a5xx_power_stats(struct adreno_device *adreno_dev,

@@ -1,0 +1,7 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/firmware/arm_scmi -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += c1dcvs_vendor.o
+obj-m += cpufreq_stats_vendor.o
+obj-m += memlat_vendor.o
+obj-m += plh_vendor.o
+obj-m += pmu_vendor.o
+ccflags-y += -include $(src)/../soc_config.h

@@ -6,15 +6,12 @@
 
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
 #include <linux/sync_file.h>
+#include <linux/soc/qcom/qcom_sync_file.h>
 #include <linux/dma-fence.h>
 #include <linux/dma-fence-array.h>
 #include "msm_drv.h"
 #include "sde_kms.h"
 #include "sde_fence.h"
-
-#define TIMELINE_VAL_LENGTH		128
-#define SPEC_FENCE_FLAG_FENCE_ARRAY	0x10
-#define SPEC_FENCE_FLAG_ARRAY_BIND	0x11
 
 /**
  * struct sde_fence - release/retire fence structure
@@ -525,7 +522,7 @@ int sde_fence_update_hw_fences_txq(struct sde_fence_context *ctx, bool vid_mode,
 		/* avoid updating txq more than once and avoid repeating the same fence twice */
 		txq_updated = fc->txq_updated_fence = true;
 
-		SDE_DEBUG("update txq fence:0x%pK ctx:%llu seqno:%llu f:0x%llx ctl:%d vid:%d\n",
+		SDE_DEBUG("update txq fence:0x%pK ctx:%llu seqno:%llu f:0x%lx ctl:%d vid:%d\n",
 			fence, fence->context, fence->seqno, fence->flags, ctl_id, vid_mode);
 
 		/* We will update TxQ one time per frame */
@@ -652,19 +649,17 @@ void sde_sync_put(void *fence)
 
 void sde_fence_dump(struct dma_fence *fence)
 {
-	char timeline_str[TIMELINE_VAL_LENGTH];
+	const char __rcu *driver, *timeline;
+	int status = dma_fence_get_status(fence);
 
-	if (fence->ops->timeline_value_str)
-		fence->ops->timeline_value_str(fence, timeline_str, TIMELINE_VAL_LENGTH);
-
-	SDE_ERROR(
-		"fence drv name:%s timeline name:%s seqno:0x%llx timeline:%s signaled:0x%x status:%d flags:0x%x\n",
-		fence->ops->get_driver_name(fence),
-		fence->ops->get_timeline_name(fence),
-		fence->seqno, timeline_str,
-		fence->ops->signaled ?
-		fence->ops->signaled(fence) : 0xffffffff,
-		dma_fence_get_status(fence), fence->flags);
+	rcu_read_lock();
+	driver = (fence->ops->get_driver_name(fence));
+	timeline = (fence->ops->get_timeline_name(fence));
+	SDE_ERROR("fence driver:%s timeline:%s context:%llu seqno:%llu status:%d flags:%lx\n",
+		  rcu_dereference(driver),
+		  rcu_dereference(timeline), fence->context,
+		  fence->seqno, status, fence->flags);
+	rcu_read_unlock();
 }
 
 static void sde_fence_dump_user_fds_info(struct dma_fence *base_fence)
@@ -673,17 +668,12 @@ static void sde_fence_dump_user_fds_info(struct dma_fence *base_fence)
 	struct dma_fence *user_fence;
 	int i;
 
-	array = container_of(base_fence, struct dma_fence_array, base);
-	if (test_bit(SPEC_FENCE_FLAG_FENCE_ARRAY, &base_fence->flags) &&
-		test_bit(SPEC_FENCE_FLAG_ARRAY_BIND, &base_fence->flags)) {
-		for (i = 0; i < array->num_fences; i++) {
-			user_fence = array->fences[i];
-			if (user_fence) {
-				dma_fence_get(user_fence);
-				sde_fence_dump(user_fence);
-				dma_fence_put(user_fence);
-			}
-		}
+	array = spec_sync_bound_inputs(to_dma_fence_array(base_fence));
+	if (!array)
+		return;
+	for (i = 0; i < array->num_fences; i++) {
+		user_fence = array->fences[i];
+		sde_fence_dump(user_fence);
 	}
 }
 
@@ -803,25 +793,6 @@ static void sde_fence_release(struct dma_fence *fence)
 	}
 }
 
-static void sde_fence_value_str(struct dma_fence *fence, char *str, int size)
-{
-	if (!fence || !str)
-		return;
-
-	snprintf(str, size, "%llu", fence->seqno);
-}
-
-static void sde_fence_timeline_value_str(struct dma_fence *fence, char *str,
-		int size)
-{
-	struct sde_fence *f = to_sde_fence(fence);
-
-	if (!fence || !f->ctx || !str)
-		return;
-
-	snprintf(str, size, "%d", f->ctx->done_count);
-}
-
 static struct dma_fence_ops sde_fence_ops = {
 	.get_driver_name = sde_fence_get_driver_name,
 	.get_timeline_name = sde_fence_get_timeline_name,
@@ -829,8 +800,6 @@ static struct dma_fence_ops sde_fence_ops = {
 	.signaled = sde_fence_signaled,
 	.wait = dma_fence_default_wait,
 	.release = sde_fence_release,
-	.fence_value_str = sde_fence_value_str,
-	.timeline_value_str = sde_fence_timeline_value_str,
 };
 
 /**
@@ -913,7 +882,7 @@ struct sde_fence_context *sde_fence_init(const char *name, uint32_t drm_id)
 		return ERR_PTR(-ENOMEM);
 	}
 
-	strlcpy(ctx->name, name, ARRAY_SIZE(ctx->name));
+	strscpy(ctx->name, name, ARRAY_SIZE(ctx->name));
 	ctx->drm_id = drm_id;
 	kref_init(&ctx->kref);
 	ctx->context = dma_fence_context_alloc(1);
@@ -1095,18 +1064,7 @@ void sde_fence_timeline_status(struct sde_fence_context *ctx,
 
 void sde_fence_list_dump(struct dma_fence *fence, struct seq_file **s)
 {
-	char timeline_str[TIMELINE_VAL_LENGTH];
-
-	if (fence->ops->timeline_value_str)
-		fence->ops->timeline_value_str(fence,
-		timeline_str, TIMELINE_VAL_LENGTH);
-
-	seq_printf(*s, "fence name:%s timeline name:%s seqno:0x%llx timeline:%s signaled:0x%x\n",
-		fence->ops->get_driver_name(fence),
-		fence->ops->get_timeline_name(fence),
-		fence->seqno, timeline_str,
-		fence->ops->signaled ?
-		fence->ops->signaled(fence) : 0xffffffff);
+	seq_printf(*s, "%s-%s %llu-%llu %s", fence->ops->get_driver_name(fence), fence->ops->get_timeline_name(fence), fence->context, fence->seqno, test_bit(DMA_FENCE_FLAG_SIGNALED_BIT, &fence->flags) ? "signaled" : "active");
 }
 
 void sde_debugfs_timeline_dump(struct sde_fence_context *ctx,

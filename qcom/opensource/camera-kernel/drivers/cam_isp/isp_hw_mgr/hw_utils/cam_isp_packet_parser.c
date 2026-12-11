@@ -103,7 +103,11 @@ static int cam_isp_update_dual_config(
 	struct cam_isp_resource_node               *res;
 	struct cam_isp_hw_dual_isp_update_args      dual_isp_update_args;
 	uint32_t                                    outport_id;
-	uint32_t                                    ports_plane_idx;
+	size_t                                      ports_plane_idx;
+	size_t                                      stripe_count;
+	const size_t stripe_offset = offsetof(struct cam_isp_dual_config, stripes);
+	const struct cam_isp_dual_stripe_config     *stripes;
+	uint32_t                                    num_ports;
 	size_t                                      len = 0, remain_len = 0;
 	uint32_t                                   *cpu_addr;
 	uint32_t                                    i, j;
@@ -116,25 +120,25 @@ static int cam_isp_update_dual_config(
 	if (rc)
 		return rc;
 
-	if ((len < sizeof(struct cam_isp_dual_config)) ||
-		(cmd_desc->offset >=
-		(len - sizeof(struct cam_isp_dual_config)))) {
-		CAM_ERR(CAM_ISP, "not enough buffer provided");
-		cam_mem_put_cpu_buf(cmd_desc->mem_handle);
-		return -EINVAL;
+	if (cmd_desc->offset > len || cmd_desc->offset % sizeof(*cpu_addr)) {
+		rc = -EINVAL;
+		goto end;
 	}
 	remain_len = len - cmd_desc->offset;
-	cpu_addr += (cmd_desc->offset / 4);
-	dual_config = (struct cam_isp_dual_config *)cpu_addr;
-
-	if ((dual_config->num_ports *
-		sizeof(struct cam_isp_dual_stripe_config)) >
-		(remain_len - offsetof(struct cam_isp_dual_config, stripes))) {
-		CAM_ERR(CAM_ISP, "not enough buffer for all the dual configs");
-		cam_mem_put_cpu_buf(cmd_desc->mem_handle);
-		return -EINVAL;
+	if (cmd_desc->length > remain_len || cmd_desc->length < stripe_offset) {
+		CAM_ERR(CAM_ISP, "not enough buffer for dual ISP header");
+		rc = -EINVAL;
+		goto end;
 	}
-	for (i = 0; i < dual_config->num_ports; i++) {
+
+	cpu_addr += cmd_desc->offset / sizeof(*cpu_addr);
+	dual_config = (struct cam_isp_dual_config *)cpu_addr;
+	num_ports = READ_ONCE(dual_config->num_ports);
+	/* The UAPI retains one inline entry for legacy userspace. */
+	stripes = (const void *)((const u8 *)cpu_addr + stripe_offset);
+	stripe_count = (cmd_desc->length - stripe_offset) / sizeof(*stripes);
+
+	for (i = 0; i < num_ports; i++) {
 
 		if (i >= (out_max & 0xFF)) {
 			CAM_ERR(CAM_ISP,
@@ -148,7 +152,7 @@ static int cam_isp_update_dual_config(
 		if (!hw_mgr_res) {
 			CAM_ERR(CAM_ISP,
 				"Invalid isp out resource i %d num_out_res %d",
-				i, dual_config->num_ports);
+				i, num_ports);
 			rc = -EINVAL;
 			goto end;
 		}
@@ -168,16 +172,21 @@ static int cam_isp_update_dual_config(
 
 			outport_id = res->res_id & 0xFF;
 
-			ports_plane_idx = (j * (dual_config->num_ports *
-				CAM_PACKET_MAX_PLANES)) +
-				(outport_id * CAM_PACKET_MAX_PLANES);
-
-			if (dual_config->stripes[ports_plane_idx].port_id == 0)
+			ports_plane_idx = ((size_t)j * num_ports + outport_id) *
+				CAM_PACKET_MAX_PLANES;
+			if (ports_plane_idx >= stripe_count) {
+				CAM_ERR(CAM_ISP, "missing dual ISP stripe for port %u split %u",
+					outport_id, j);
+				rc = -EINVAL;
+				goto end;
+			}
+			if (!stripes[ports_plane_idx].port_id)
 				continue;
 
-			dual_isp_update_args.split_id = j;
-			dual_isp_update_args.res      = res;
-			dual_isp_update_args.dual_cfg = dual_config;
+			dual_isp_update_args.res = res;
+			dual_isp_update_args.stripes = &stripes[ports_plane_idx];
+			dual_isp_update_args.num_stripes = min_t(size_t,
+				CAM_PACKET_MAX_PLANES, stripe_count - ports_plane_idx);
 			rc = res->hw_intf->hw_ops.process_cmd(
 				res->hw_intf->hw_priv,
 				CAM_ISP_HW_CMD_STRIPE_UPDATE,

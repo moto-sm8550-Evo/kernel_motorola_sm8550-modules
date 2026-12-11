@@ -24,8 +24,6 @@
 #include "linux/qcrypto.h"
 #include <crypto/hash.h>
 #include <crypto/sha1.h>
-#include <soc/qcom/socinfo.h>
-#include <linux/dma-iommu.h>
 #include <linux/iommu.h>
 
 #include "qce.h"
@@ -176,7 +174,6 @@ struct qce_device {
 	atomic_t last_intr_seq;
 	bool cadence_flag;
 	uint8_t *dummyreq_in_buf;
-	struct dma_iommu_mapping *smmu_mapping;
 	bool enable_s1_smmu;
 	bool no_clock_support;
 	bool kernel_pipes_support;
@@ -482,8 +479,8 @@ static int _probe_ce_engine(struct qce_device *pce_dev)
 
 	dev_dbg(pce_dev->pdev, "CE device = %#x IO base, CE = %pK Consumer (IN) PIPE %d,\nProducer (OUT) PIPE %d IO base BAM = %pK\nBAM IRQ %d Engines Availability = %#x\n",
 			pce_dev->ce_bam_info.ce_device, pce_dev->iobase,
-			pce_dev->ce_bam_info.dest_pipe_index,
-			pce_dev->ce_bam_info.src_pipe_index,
+			pce_dev->ce_bam_info.dest_pipe_index[QCE_OFFLOAD_NONE],
+			pce_dev->ce_bam_info.src_pipe_index[QCE_OFFLOAD_NONE],
 			pce_dev->ce_bam_info.bam_iobase,
 			pce_dev->ce_bam_info.bam_irq, pce_dev->engines_avail);
 	return 0;
@@ -3483,7 +3480,7 @@ static void _qce_req_complete(struct qce_device *pce_dev, unsigned int req_info)
 
 static void qce_multireq_timeout(struct timer_list *data)
 {
-	struct qce_device *pce_dev = from_timer(pce_dev, data, timer);
+	struct qce_device *pce_dev = timer_container_of(pce_dev, data, timer);
 	int ret = 0;
 	int last_seq;
 	unsigned long flags;
@@ -3520,7 +3517,7 @@ static void qce_multireq_timeout(struct timer_list *data)
 	pce_dev->mode = IN_INTERRUPT_MODE;
 	local_irq_restore(flags);
 
-	del_timer(&(pce_dev->timer));
+	timer_delete(&(pce_dev->timer));
 	pce_dev->qce_stats.no_of_timeouts++;
 	pr_debug("pcedev %d mode switch to INTR\n", pce_dev->dev_no);
 }
@@ -6236,8 +6233,8 @@ EXPORT_SYMBOL(qce_f9_req);
 static int __qce_get_device_tree_data(struct platform_device *pdev,
 		struct qce_device *pce_dev)
 {
-	struct resource *resource;
-	int rc = 0, i = 0;
+	struct resource *crypto, *bam;
+	int irq, i;
 
 	pce_dev->is_shared = of_property_read_bool((&pdev->dev)->of_node,
 				"qcom,ce-hw-shared");
@@ -6341,49 +6338,33 @@ static int __qce_get_device_tree_data(struct platform_device *pdev,
 			pce_dev->ce_bam_info.dest_pipe_index[i] + 1;
 	}
 
-	resource = platform_get_resource_byname(pdev, IORESOURCE_MEM,
-							"crypto-base");
-	if (resource) {
-		pce_dev->phy_iobase = resource->start;
-		pce_dev->iobase = ioremap(resource->start,
-					resource_size(resource));
-		if (!pce_dev->iobase) {
-			pr_err("Can not map CRYPTO io memory\n");
-			return -ENOMEM;
-		}
-	} else {
+	crypto = platform_get_resource_byname(pdev, IORESOURCE_MEM, "crypto-base");
+	if (!crypto) {
 		pr_err("CRYPTO HW mem unavailable.\n");
 		return -ENODEV;
 	}
 
-	resource = platform_get_resource_byname(pdev, IORESOURCE_MEM,
-							"crypto-bam-base");
-	if (resource) {
-		pce_dev->bam_mem = resource->start;
-		pce_dev->bam_mem_size = resource_size(resource);
-	} else {
+	bam = platform_get_resource_byname(pdev, IORESOURCE_MEM, "crypto-bam-base");
+	if (!bam) {
 		pr_err("CRYPTO BAM mem unavailable.\n");
-		rc = -ENODEV;
-		goto err_getting_bam_info;
+		return -ENODEV;
 	}
 
-	resource  = platform_get_resource(pdev, IORESOURCE_IRQ, 0);
-	if (resource) {
-		pce_dev->ce_bam_info.bam_irq = resource->start;
-	} else {
-		pr_err("CRYPTO BAM IRQ unavailable.\n");
-		goto err_dev;
+	irq = platform_get_irq(pdev, 0);
+	if (irq < 0)
+		return irq;
+
+	pce_dev->iobase = ioremap(crypto->start, resource_size(crypto));
+	if (!pce_dev->iobase) {
+		pr_err("Can not map CRYPTO io memory\n");
+		return -ENOMEM;
 	}
-	return rc;
-err_dev:
-	if (pce_dev->ce_bam_info.bam_iobase)
-		iounmap(pce_dev->ce_bam_info.bam_iobase);
 
-err_getting_bam_info:
-	if (pce_dev->iobase)
-		iounmap(pce_dev->iobase);
-
-	return rc;
+	pce_dev->phy_iobase = crypto->start;
+	pce_dev->bam_mem = bam->start;
+	pce_dev->bam_mem_size = resource_size(bam);
+	pce_dev->ce_bam_info.bam_irq = irq;
+	return 0;
 }
 
 static int __qce_init_clk(struct qce_device *pce_dev)
@@ -6629,10 +6610,9 @@ void *qce_open(struct platform_device *pdev, int *rc)
 	}
 
 	if (pce_dev->enable_s1_smmu) {
-		if (qce_smmu_init(pce_dev)) {
-			*rc = -EIO;
-			goto err_pce_dev;
-		}
+		*rc = qce_smmu_init(pce_dev);
+		if (*rc)
+			goto err_iobase;
 	}
 
 	for (i = 0; i < MAX_QCE_ALLOC_BAM_REQ; i++)
@@ -6652,12 +6632,16 @@ void *qce_open(struct platform_device *pdev, int *rc)
 	pce_dev->iovec_memsize = TOTAL_IOVEC_SPACE_PER_PIPE *
 						MAX_QCE_ALLOC_BAM_REQ * 2;
 	pce_dev->iovec_vmem = kzalloc(pce_dev->iovec_memsize, GFP_KERNEL);
-	if (pce_dev->iovec_vmem == NULL)
+	if (pce_dev->iovec_vmem == NULL) {
+		*rc = -ENOMEM;
 		goto err_mem;
+	}
 
 	pce_dev->dummyreq_in_buf = kzalloc(DUMMY_REQ_DATA_LEN, GFP_KERNEL);
-	if (pce_dev->dummyreq_in_buf == NULL)
+	if (pce_dev->dummyreq_in_buf == NULL) {
+		*rc = -ENOMEM;
 		goto err_mem;
+	}
 
 	*rc = __qce_init_clk(pce_dev);
 	if (*rc)

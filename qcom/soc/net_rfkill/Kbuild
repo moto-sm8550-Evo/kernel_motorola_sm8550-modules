@@ -1,0 +1,4 @@
+ccflags-y := -I$(src) -I$(srctree)/net/rfkill -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += rfkill.o
+rfkill-y := core.o
+ccflags-y += -include $(src)/../soc_config.h

@@ -9,12 +9,14 @@
 #include <linux/module.h>
 #include <linux/kthread.h>
 #include <linux/soc/qcom/altmode-glink.h>
-#include <linux/usb/dwc3-msm.h>
+#include <linux/of_platform.h>
+#include <linux/usb/dwc3-qcom.h>
 #include <linux/usb/pd_vdo.h>
 
 #include "dp_altmode.h"
 #include "dp_debug.h"
 #include "sde_dbg.h"
+
 
 #define ALTMODE_CONFIGURE_MASK (0x3f)
 #define ALTMODE_HPD_STATE_MASK (0x40)
@@ -27,15 +29,8 @@ struct dp_altmode_private {
 	struct dp_altmode dp_altmode;
 	struct altmode_client *amclient;
 	bool connected;
-	bool typec_bridge;
 	u32 lanes;
 };
-
-#if IS_ENABLED(CONFIG_TYPEC_QTI_ALTMODE)
-extern int dp_altmode_typec_bridge_register(struct dp_altmode_private *altmode, int (*cb)(void *, void *, size_t));
-#else
-static int dp_altmode_typec_bridge_register(struct dp_altmode_private *altmode, int (*cb)(void *, void *, size_t)) { return -ENOTSUPP; }
-#endif
 
 enum dp_altmode_pin_assignment {
 	DPAM_HPD_OUT,
@@ -53,6 +48,7 @@ static int dp_altmode_set_usb_dp_mode(struct dp_altmode_private *altmode)
 	struct device_node *np;
 	struct device_node *usb_node;
 	struct platform_device *usb_pdev;
+	enum typec_orientation orientation = TYPEC_ORIENTATION_NONE;
 	int timeout = 250;
 
 	if (!altmode || !altmode->dev) {
@@ -75,8 +71,14 @@ static int dp_altmode_set_usb_dp_mode(struct dp_altmode_private *altmode)
 		return -EINVAL;
 	}
 
+	if (altmode->dp_altmode.base.orientation == ORIENTATION_CC1)
+		orientation = TYPEC_ORIENTATION_NORMAL;
+	else if (altmode->dp_altmode.base.orientation == ORIENTATION_CC2)
+		orientation = TYPEC_ORIENTATION_REVERSE;
 	while (timeout) {
-		rc = dwc3_msm_set_dp_mode(&usb_pdev->dev, altmode->connected, altmode->lanes);
+		rc = dwc3_qcom_set_dp_lanes(&usb_pdev->dev,
+					    altmode->connected ? altmode->lanes : 0,
+					    orientation);
 		if (rc != -EBUSY && rc != -EAGAIN)
 			break;
 
@@ -93,24 +95,6 @@ static int dp_altmode_set_usb_dp_mode(struct dp_altmode_private *altmode)
 		DP_ERR("Error releasing SS lanes: %d\n", rc);
 
 	return rc;
-}
-
-static void dp_altmode_send_pan_ack(struct altmode_client *amclient,
-		u8 port_index)
-{
-	int rc;
-	struct altmode_pan_ack_msg ack;
-
-	ack.cmd_type = ALTMODE_PAN_ACK;
-	ack.port_index = port_index;
-
-	rc = altmode_send_data(amclient, &ack, sizeof(ack));
-	if (rc < 0) {
-		DP_ERR("failed: %d\n", rc);
-		return;
-	}
-
-	DP_INFO("port=%d\n", port_index);
 }
 
 static int dp_altmode_notify(void *priv, void *data, size_t len)
@@ -131,27 +115,19 @@ static int dp_altmode_notify(void *priv, void *data, size_t len)
 	hpd_state = (dp_data & ALTMODE_HPD_STATE_MASK) >> 6;
 	hpd_irq = (dp_data & ALTMODE_HPD_IRQ_MASK) >> 7;
 
-	// Motorola, zhanggb, 12/02/2022, IKSWT-49412
-	// Scene: Continous hdp_high=0 then hdp_high=1, aux may switch off by mistake
-	// Workaround: Ignore subsequent hpd_high=0 if already connected
-	if (altmode->connected && !altmode->dp_altmode.base.hpd_high && pin) {
-		if (!!hpd_state == false && !!hpd_irq == 0) {
-			DP_INFO("Dup hpd low notified during connected, ignore it!\n");
-			goto ack;
-		}
-	}
-
 	altmode->dp_altmode.base.hpd_high = !!hpd_state;
 	altmode->dp_altmode.base.hpd_irq = !!hpd_irq;
 	altmode->dp_altmode.base.multi_func = force_multi_func ? true :
 		!(pin == DPAM_HPD_C || pin == DPAM_HPD_E || pin == DPAM_HPD_OUT);
 
-	DP_INFO("connected=%d payload=0x%x port_index=%d, orientation=%d, pin=%d, hpd_state=%d\n",
-			altmode->connected, dp_data, port_index, orientation, pin, hpd_state);
-	DP_INFO("multi_func=%d, hpd_high=%d, hpd_irq=%d\n",
+	DP_DEBUG("payload=0x%x\n", dp_data);
+	DP_DEBUG("port_index=%d, orientation=%d, pin=%d, hpd_state=%d\n",
+			port_index, orientation, pin, hpd_state);
+	DP_DEBUG("multi_func=%d, hpd_high=%d, hpd_irq=%d\n",
 			altmode->dp_altmode.base.multi_func,
 			altmode->dp_altmode.base.hpd_high,
 			altmode->dp_altmode.base.hpd_irq);
+	DP_DEBUG("connected=%d\n", altmode->connected);
 	SDE_EVT32_EXTERNAL(dp_data, port_index, orientation, pin, hpd_state,
 			altmode->dp_altmode.base.multi_func,
 			altmode->dp_altmode.base.hpd_high,
@@ -170,7 +146,7 @@ static int dp_altmode_notify(void *priv, void *data, size_t len)
 			if (rc)
 				DP_ERR("failed to clear usb dp mode, rc: %d\n", rc);
 		}
-		goto ack;
+		return rc;
 	}
 
 	/* Configure */
@@ -183,7 +159,7 @@ static int dp_altmode_notify(void *priv, void *data, size_t len)
 		if (altmode->dp_altmode.base.multi_func)
 			altmode->lanes = 2;
 
-		DP_INFO("Connected=%d, lanes=%d\n",altmode->connected,altmode->lanes);
+		DP_DEBUG("Connected=%d, lanes=%d\n",altmode->connected,altmode->lanes);
 
 		switch (orientation) {
 		case 0:
@@ -203,43 +179,24 @@ static int dp_altmode_notify(void *priv, void *data, size_t len)
 		altmode->dp_altmode.base.orientation = orientation;
 
 		rc = dp_altmode_set_usb_dp_mode(altmode);
-		if (rc)
-			goto ack;
+		if (rc) {
+			altmode->connected = false;
+			altmode->dp_altmode.base.alt_mode_cfg_done = false;
+			return rc;
+		}
 
 		if (altmode->dp_cb && altmode->dp_cb->configure)
 			altmode->dp_cb->configure(altmode->dev);
-		goto ack;
+		return rc;
 	}
 
 	/* Attention */
 	if (altmode->forced_disconnect)
-		goto ack;
+		return rc;
 
 	if (altmode->dp_cb && altmode->dp_cb->attention)
 		altmode->dp_cb->attention(altmode->dev);
-ack:
-	if (!altmode->typec_bridge)
-		dp_altmode_send_pan_ack(altmode->amclient, port_index);
 	return rc;
-}
-
-static void dp_altmode_register(void *priv)
-{
-	struct dp_altmode_private *altmode = priv;
-	struct altmode_client_data cd = {
-		.callback	= &dp_altmode_notify,
-	};
-
-	cd.name = "displayport";
-	cd.svid = USB_SID_DISPLAYPORT;
-	cd.priv = altmode;
-
-	altmode->amclient = altmode_register_client(altmode->dev, &cd);
-	if (IS_ERR_OR_NULL(altmode->amclient))
-		DP_ERR("failed to register as client: %ld\n",
-				PTR_ERR(altmode->amclient));
-	else
-		DP_DEBUG("success\n");
 }
 
 static int dp_altmode_simulate_connect(struct dp_hpd *dp_hpd, bool hpd)
@@ -284,11 +241,19 @@ static int dp_altmode_simulate_attention(struct dp_hpd *dp_hpd, int vdo)
 	return 0;
 }
 
-struct dp_hpd *dp_altmode_get(struct device *dev, struct dp_hpd_cb *cb, bool typec_bridge)
+struct dp_hpd *dp_altmode_get(struct device *dev, struct dp_hpd_cb *cb,
+		bool typec_bridge)
 {
-	int rc = 0;
+	struct altmode_client_data cd = {
+		.name = "displayport",
+		.svid = USB_SID_DISPLAYPORT,
+		.callback = dp_altmode_notify,
+	};
 	struct dp_altmode_private *altmode;
 	struct dp_altmode *dp_altmode;
+
+	if (typec_bridge)
+		DP_WARN("altmode-typec-bridge is not supported on 6.18, using pmic_glink altmode\n");
 
 	if (!cb) {
 		DP_ERR("invalid cb data\n");
@@ -307,23 +272,15 @@ struct dp_hpd *dp_altmode_get(struct device *dev, struct dp_hpd_cb *cb, bool typ
 	dp_altmode->base.simulate_connect = dp_altmode_simulate_connect;
 	dp_altmode->base.simulate_attention = dp_altmode_simulate_attention;
 
-	if (typec_bridge) {
-		altmode->typec_bridge = true;
-		dp_altmode_typec_bridge_register(altmode, dp_altmode_notify);
-	} else {
-		rc = altmode_register_notifier(dev, dp_altmode_register, altmode);
-		if (rc < 0) {
-			DP_ERR("altmode probe notifier registration failed: %d\n", rc);
-			goto error;
-		}
+	cd.priv = altmode;
+	altmode->amclient = altmode_register_client(dev, &cd);
+	if (IS_ERR(altmode->amclient)) {
+		int ret = PTR_ERR(altmode->amclient);
+
+		kfree(altmode);
+		return ERR_PTR(ret);
 	}
-
-	DP_DEBUG("success\n");
-
 	return &dp_altmode->base;
-error:
-	kfree(altmode);
-	return ERR_PTR(rc);
 }
 
 void dp_altmode_put(struct dp_hpd *dp_hpd)
@@ -339,7 +296,6 @@ void dp_altmode_put(struct dp_hpd *dp_hpd)
 			dp_altmode);
 
 	altmode_deregister_client(altmode->amclient);
-	altmode_deregister_notifier(altmode->dev, altmode);
 
 	kfree(altmode);
 }

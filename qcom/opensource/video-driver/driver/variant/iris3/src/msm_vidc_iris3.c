@@ -1028,10 +1028,9 @@ static int __boot_firmware_iris3(struct msm_vidc_core *vidc_core)
 	return rc;
 }
 
-int msm_vidc_decide_work_mode_iris3(struct msm_vidc_inst* inst)
+static int msm_vidc_decide_work_mode_iris3(struct msm_vidc_inst* inst)
 {
 	u32 work_mode;
-	u32 vbv_delay;
 	struct v4l2_format *inp_f;
 	u32 width, height;
 	bool res_ok = false;
@@ -1065,7 +1064,6 @@ int msm_vidc_decide_work_mode_iris3(struct msm_vidc_inst* inst)
 		width = inst->crop.width;
 		res_ok = !res_is_greater_than(width, height, 4096, 2160);
 
-		vbv_delay = inst->capabilities->cap[VBV_DELAY].value;
 
 		if (res_ok &&
 			(inst->capabilities->cap[LOWLATENCY_MODE].value)) {
@@ -1081,11 +1079,6 @@ int msm_vidc_decide_work_mode_iris3(struct msm_vidc_inst* inst)
 		if (!inst->capabilities->cap[GOP_SIZE].value)
 			work_mode = MSM_VIDC_STAGE_2;
 
-		// Check for VBV Range
-		if(vbv_delay >= 34 && vbv_delay <= 100){
-			// Stage should be 1 for this range
-			work_mode = MSM_VIDC_STAGE_1;
-		}
 
 	} else {
 		i_vpr_e(inst, "%s: invalid session type\n", __func__);
@@ -1101,10 +1094,9 @@ exit:
 	return 0;
 }
 
-int msm_vidc_decide_work_route_iris3(struct msm_vidc_inst* inst)
+static int msm_vidc_decide_work_route_iris3(struct msm_vidc_inst* inst)
 {
 	u32 work_route;
-	u32 vbv_delay;
 	struct msm_vidc_core* core;
 
 	if (!inst || !inst->core) {
@@ -1126,17 +1118,11 @@ int msm_vidc_decide_work_route_iris3(struct msm_vidc_inst* inst)
 		u32 slice_mode;
 		slice_mode = inst->capabilities->cap[SLICE_MODE].value;
 
-		vbv_delay = inst->capabilities->cap[VBV_DELAY].value;
 
 		/*TODO Pipe=1 for legacy CBR*/
 		if (slice_mode == V4L2_MPEG_VIDEO_MULTI_SLICE_MODE_MAX_BYTES)
 			work_route = MSM_VIDC_PIPE_1;
 
-		// Check for VBV Range
-		if(vbv_delay >= 34 && vbv_delay <= 100){
-			// PIPE should be 1 for this range.
-			work_route = MSM_VIDC_PIPE_1;
-		}
 
 	} else {
 		i_vpr_e(inst, "%s: invalid session type\n", __func__);
@@ -1150,7 +1136,7 @@ exit:
 	return 0;
 }
 
-int msm_vidc_decide_quality_mode_iris3(struct msm_vidc_inst* inst)
+static int msm_vidc_decide_quality_mode_iris3(struct msm_vidc_inst* inst)
 {
 	struct msm_vidc_inst_capability* capability = NULL;
 	struct msm_vidc_core *core;

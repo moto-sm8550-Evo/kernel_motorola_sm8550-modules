@@ -16,12 +16,15 @@
  * You should have received a copy of the GNU General Public License along with
  * this program.  If not, see <http://www.gnu.org/licenses/>.
  */
+#include <drm/drm_gem_atomic_helper.h>
 #include <drm/drm_panel.h>
 #include <drm/drm_vblank.h>
 #include <linux/version.h>
 
 #include "msm_drv.h"
 #include "msm_gem.h"
+#include "dp/dp_mst_drm.h"
+#include <drm/display/drm_dp_mst_helper.h>
 #include "msm_kms.h"
 #include "sde_trace.h"
 #include <drm/drm_atomic_uapi.h>
@@ -34,6 +37,7 @@ struct msm_commit {
 	uint32_t crtc_mask;
 	uint32_t plane_mask;
 	bool nonblock;
+	bool mst_commit;
 	struct kthread_work commit_work;
 };
 
@@ -161,6 +165,8 @@ static void commit_destroy(struct msm_commit *c)
 	DBG("end: %08x", crtc_mask);
 	priv->pending_crtcs &= ~crtc_mask;
 	priv->pending_planes &= ~plane_mask;
+	if (c->mst_commit)
+		priv->mst_commit_pending = false;
 	wake_up_all_locked(&priv->pending_crtcs_event);
 	spin_unlock(&priv->pending_crtcs_event.lock);
 
@@ -238,7 +244,7 @@ msm_disable_outputs(struct drm_device *dev, struct drm_atomic_state *old_state)
 		 * it away), so we won't call disable hooks twice.
 		 */
 		bridge = drm_bridge_chain_get_first_bridge(encoder);
-		drm_bridge_chain_disable(bridge);
+		drm_atomic_bridge_chain_disable(bridge, old_state);
 
 		/* Right function depends upon target state. */
 		if (connector->state->crtc && funcs->prepare)
@@ -248,7 +254,7 @@ msm_disable_outputs(struct drm_device *dev, struct drm_atomic_state *old_state)
 		else
 			funcs->dpms(encoder, DRM_MODE_DPMS_OFF);
 
-		drm_bridge_chain_post_disable(bridge);
+		drm_atomic_bridge_chain_post_disable(bridge, old_state);
 	}
 
 	for_each_old_crtc_in_state(old_state, crtc, old_crtc_state, i) {
@@ -369,7 +375,7 @@ msm_crtc_set_mode(struct drm_device *dev, struct drm_atomic_state *old_state)
  * and do the plane commits at the end. This is useful for drivers doing runtime
  * PM since planes updates then only happen when the CRTC is actually enabled.
  */
-void msm_atomic_helper_commit_modeset_disables(struct drm_device *dev,
+static void msm_atomic_helper_commit_modeset_disables(struct drm_device *dev,
 		struct drm_atomic_state *old_state)
 {
 	msm_disable_outputs(dev, old_state);
@@ -484,7 +490,7 @@ static void msm_atomic_helper_commit_modeset_enables(struct drm_device *dev,
 		 * it away), so we won't call enable hooks twice.
 		 */
 		bridge = drm_bridge_chain_get_first_bridge(encoder);
-		drm_bridge_chain_pre_enable(bridge);
+		drm_atomic_bridge_chain_pre_enable(bridge, old_state);
 		++bridge_enable_count;
 
 		if (funcs->enable)
@@ -529,7 +535,7 @@ static void msm_atomic_helper_commit_modeset_enables(struct drm_device *dev,
 				 encoder->base.id, encoder->name);
 
 		bridge = drm_bridge_chain_get_first_bridge(encoder);
-		drm_bridge_chain_enable(bridge);
+		drm_atomic_bridge_chain_enable(bridge, old_state);
 	}
 	SDE_ATRACE_END("msm_enable");
 }
@@ -539,22 +545,13 @@ int msm_atomic_prepare_fb(struct drm_plane *plane,
 {
 	struct msm_drm_private *priv = plane->dev->dev_private;
 	struct msm_kms *kms = priv->kms;
-	struct drm_gem_object *obj;
-	struct msm_gem_object *msm_obj;
-	struct dma_fence *fence;
+	int ret;
 
 	if (!new_state->fb)
 		return 0;
-
-	obj = msm_framebuffer_bo(new_state->fb, 0);
-	msm_obj = to_msm_bo(obj);
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
-	fence = dma_resv_get_excl_unlocked(msm_obj->resv);
-#else
-	fence = dma_resv_get_excl_rcu(msm_obj->resv);
-#endif
-
-	drm_atomic_set_fence_for_plane(new_state, fence);
+	ret = drm_gem_plane_helper_prepare_fb(plane, new_state);
+	if (ret)
+		return ret;
 
 	return msm_framebuffer_prepare(new_state->fb, kms->aspace);
 }
@@ -570,6 +567,8 @@ static void complete_commit(struct msm_commit *c)
 	struct msm_kms *kms = priv->kms;
 
 	drm_atomic_helper_wait_for_fences(dev, state, false);
+	if (c->mst_commit)
+		drm_dp_mst_atomic_wait_for_dependencies(state);
 
 	kms->funcs->prepare_commit(kms, state);
 
@@ -722,7 +721,7 @@ int msm_atomic_commit(struct drm_device *dev,
 	struct drm_crtc *crtc;
 	struct drm_crtc_state *crtc_state;
 	struct drm_plane *plane;
-	struct drm_plane_state *old_plane_state, *new_plane_state;
+	struct drm_plane_state *new_plane_state;
 	int i, ret;
 
 	if (!priv || priv->shutdown_in_progress) {
@@ -749,27 +748,11 @@ int msm_atomic_commit(struct drm_device *dev,
 	for_each_new_crtc_in_state(state, crtc, crtc_state, i)
 		c->crtc_mask |= drm_crtc_mask(crtc);
 
-	/*
-	 * Figure out what fence to wait for:
-	 */
-	for_each_oldnew_plane_in_state(state, plane, old_plane_state,
-			new_plane_state, i) {
-		if ((new_plane_state->fb != old_plane_state->fb)
-				&& new_plane_state->fb) {
-			struct drm_gem_object *obj =
-				msm_framebuffer_bo(new_plane_state->fb, 0);
-			struct msm_gem_object *msm_obj = to_msm_bo(obj);
-			struct dma_fence *fence =
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
-				dma_resv_get_excl_unlocked(msm_obj->resv);
-#else
-				dma_resv_get_excl_rcu(msm_obj->resv);
-#endif
+	for_each_new_plane_in_state(state, plane, new_plane_state, i)
+		c->plane_mask |= drm_plane_mask(plane);
 
-			drm_atomic_set_fence_for_plane(new_plane_state, fence);
-		}
-		c->plane_mask |= (1 << drm_plane_index(plane));
-	}
+	/* Distinct CRTCs can replace payloads on the same physical DP link. */
+	c->mst_commit = dp_mst_commit_has_topology(state);
 
 	/* Protection for prepare_fence callback */
 retry:
@@ -790,11 +773,14 @@ retry:
 	spin_lock(&priv->pending_crtcs_event.lock);
 	ret = wait_event_interruptible_locked(priv->pending_crtcs_event,
 			!(priv->pending_crtcs & c->crtc_mask) &&
-			!(priv->pending_planes & c->plane_mask));
+			!(priv->pending_planes & c->plane_mask) &&
+			!(c->mst_commit && priv->mst_commit_pending));
 	if (ret == 0) {
 		DBG("start: %08x", c->crtc_mask);
 		priv->pending_crtcs |= c->crtc_mask;
 		priv->pending_planes |= c->plane_mask;
+		if (c->mst_commit)
+			priv->mst_commit_pending = true;
 	}
 	spin_unlock(&priv->pending_crtcs_event.lock);
 

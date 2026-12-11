@@ -1,0 +1,17 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/hwtracing/coresight -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += coresight-cti.o
+coresight-cti-y := coresight-cti-core.o coresight-cti-platform.o coresight-cti-sysfs.o
+obj-m += coresight-dummy.o
+obj-m += coresight-remote-etm.o
+obj-m += coresight-stm.o
+obj-m += coresight-tmc.o
+coresight-tmc-y := coresight-tmc-core.o coresight-tmc-etf.o coresight-tmc-etr.o coresight-tmc-kalama.o
+ifneq ($(filter y m,$(CONFIG_USB_F_QDSS)),)
+coresight-tmc-y += coresight-tmc-qdss.o
+ccflags-y += -DCONFIG_CORESIGHT_KALAMA_USB=1
+endif
+obj-m += coresight-tpda.o
+obj-m += coresight-tpdm.o
+obj-m += coresight.o
+coresight-y := coresight-core.o coresight-etm-perf.o coresight-platform.o coresight-sysfs.o coresight-syscfg.o coresight-config.o coresight-cfg-preload.o coresight-cfg-afdo.o coresight-cfg-pstop.o coresight-syscfg-configfs.o coresight-trace-id.o
+ccflags-y += -include $(src)/../soc_config.h

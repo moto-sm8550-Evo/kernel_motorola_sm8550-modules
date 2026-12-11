@@ -1,0 +1,5 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/media/platform/msm/synx -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += qcom_ipc_lite.o
+obj-m += synx-driver.o
+synx-driver-y := synx.o synx_util.o synx_debugfs.o
+ccflags-y += -include $(src)/../soc_config.h

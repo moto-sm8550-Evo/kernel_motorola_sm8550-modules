@@ -1,0 +1,5 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/power/reset -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += qcom-pon.o
+obj-m += qcom-reboot-reason.o
+obj-m += reboot-mode.o
+ccflags-y += -include $(src)/../soc_config.h

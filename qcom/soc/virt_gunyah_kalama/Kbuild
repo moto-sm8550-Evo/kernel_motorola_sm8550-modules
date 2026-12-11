@@ -1,0 +1,13 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/virt/gunyah/kalama -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += gh_ctrl.o
+obj-m += gh_dbl.o
+obj-m += gh_irq_lend.o
+obj-m += gh_kalama_vm.o
+gh_kalama_vm-y := gh_main.o gh_secure_vm_loader.o gh_secure_vm_virtio_backend.o gh_proxy_sched.o
+obj-m += gh_mem_notifier.o
+obj-m += gh_msgq.o
+obj-m += gh_rm_drv.o
+gh_rm_drv-y := gh_rm_core.o gh_rm_iface.o irq.o reset.o
+obj-m += gh_virt_wdt.o
+obj-m += qcom_wdt_core.o
+ccflags-y += -include $(src)/../soc_config.h

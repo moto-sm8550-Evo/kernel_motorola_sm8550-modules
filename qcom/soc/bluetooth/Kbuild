@@ -1,0 +1,7 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/bluetooth -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += btbcm.o
+obj-m += btqca.o
+obj-m += btsdio.o
+obj-m += hci_uart.o
+hci_uart-y := hci_ldisc.o hci_serdev.o hci_h4.o hci_ll.o hci_bcm.o hci_qca.o
+ccflags-y += -include $(src)/../soc_config.h

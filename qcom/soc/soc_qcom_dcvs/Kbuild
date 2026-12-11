@@ -1,0 +1,7 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/soc/qcom/dcvs -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += c1dcvs_scmi.o
+obj-m += cpufreq_stats_scmi.o
+obj-m += memlat_scmi.o
+obj-m += plh_scmi.o
+obj-m += pmu_scmi.o
+ccflags-y += -include $(src)/../soc_config.h

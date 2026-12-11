@@ -21,7 +21,7 @@
 #include <linux/init.h>
 #include <linux/firmware.h>
 #include <linux/slab.h>
-#include <asm/unaligned.h>
+#include <linux/unaligned.h>
 #include <linux/vmalloc.h>
 #include <linux/kthread.h>
 #include <linux/delay.h>
@@ -42,6 +42,9 @@
 #include <linux/i2c.h>
 #include <linux/spi/spi.h>
 #include "../qts/qts_core_common.h"
+
+int goodix_ts_register_notifier(struct notifier_block *nb);
+int goodix_ts_unregister_notifier(struct notifier_block *nb);
 
 #define GOODIX_CORE_DRIVER_NAME			"goodix_ts"
 #define GOODIX_PEN_DRIVER_NAME			"goodix_ts,pen"
@@ -403,6 +406,9 @@ struct goodix_pen_data {
  * @event_data: event data
  */
 struct goodix_ts_event {
+#ifdef CONFIG_TOUCHSCREEN_GOODIX_BRL_MEIZU
+	bool meizu_fod_pressed;
+#endif
 	enum ts_event_type event_type;
 	u8 request_code; /* represent the request type */
 	u8 gesture_type;
@@ -482,7 +488,11 @@ struct goodix_ic_config {
 	u8 data[GOODIX_CFG_MAX_SIZE];
 };
 
+struct goodix_meizu;
 struct goodix_ts_core {
+#ifdef CONFIG_TOUCHSCREEN_GOODIX_BRL_MEIZU
+	struct goodix_meizu *meizu;
+#endif
 	int init_stage;
 	struct platform_device *pdev;
 	struct goodix_fw_version fw_version;
@@ -537,6 +547,7 @@ struct goodix_ts_core {
 	atomic_t trusted_touch_mode;
 #endif
 	bool qts_en;
+	struct completion init_thread_done;
 	struct mutex tui_transition_lock;
 };
 

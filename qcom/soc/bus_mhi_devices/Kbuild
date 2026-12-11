@@ -1,0 +1,4 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/bus/mhi/devices -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += mhi_dev_satellite.o
+mhi_dev_satellite-y := mhi_satellite.o
+ccflags-y += -include $(src)/../soc_config.h

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/module.h>
@@ -32,7 +32,7 @@ static void __cam_req_mgr_reset_apply_data(struct cam_req_mgr_core_link *link)
 	}
 }
 
-void cam_req_mgr_core_link_reset(struct cam_req_mgr_core_link *link)
+static void cam_req_mgr_core_link_reset(struct cam_req_mgr_core_link *link)
 {
 	int i = 0;
 
@@ -1977,7 +1977,7 @@ static int __cam_req_mgr_check_multi_sync_link_ready(
  * @return   : eof trigger type
  *
  */
-enum crm_req_eof_trigger_type __cam_req_mgr_check_for_eof(
+static enum crm_req_eof_trigger_type __cam_req_mgr_check_for_eof(
 	struct cam_req_mgr_core_link *link)
 {
 	int32_t                        curr_idx;
@@ -2800,8 +2800,16 @@ error:
 static void __cam_req_mgr_free_link(struct cam_req_mgr_core_link *link)
 {
 	ptrdiff_t i;
+
+	/*
+	 * Acquire link->lock to synchronize with cam_req_mgr_cb_add_req()
+	 * and prevent TOCTOU race when freeing in_q
+	 */
+	mutex_lock(&link->lock);
 	kfree(link->req.in_q);
 	link->req.in_q = NULL;
+	mutex_unlock(&link->lock);
+
 	link->parent = NULL;
 	i = link - g_links;
 	CAM_DBG(CAM_CRM, "free link index %d", i);
@@ -2975,7 +2983,7 @@ static int __cam_req_mgr_try_cancel_req(struct cam_req_mgr_core_link *link,
  *
  * @return: 0 on success.
  */
-int cam_req_mgr_process_flush_req(void *priv, void *data)
+static int cam_req_mgr_process_flush_req(void *priv, void *data)
 {
 	int                                  rc = 0;
 	struct cam_req_mgr_flush_info       *flush_info = NULL;
@@ -3039,7 +3047,7 @@ int cam_req_mgr_process_flush_req(void *priv, void *data)
  *
  * @return: 0 on success.
  */
-int cam_req_mgr_process_sched_req(void *priv, void *data)
+static int cam_req_mgr_process_sched_req(void *priv, void *data)
 {
 	int                                  rc = 0, i, sync_idx = 0;
 	struct cam_req_mgr_sched_request_v2 *sched_req = NULL;
@@ -3139,7 +3147,7 @@ end:
  * @type     : sync type
  * @return   : 0 for success, negative for failure.
  */
-int cam_req_mgr_sync_info_for_sync_mode(
+static int cam_req_mgr_sync_info_for_sync_mode(
 	struct cam_req_mgr_core_link   *link,
 	struct cam_req_mgr_add_request *add_req,
 	struct cam_req_mgr_tbl_slot    *slot,
@@ -3225,7 +3233,7 @@ end:
  *
  * @return: 0 on success.
  */
-int cam_req_mgr_process_add_req(void *priv, void *data)
+static int cam_req_mgr_process_add_req(void *priv, void *data)
 {
 	int                                  rc = 0, i = 0;
 	int                                  idx;
@@ -3447,7 +3455,7 @@ end:
  * @err_info : contains information about frame_id, trigger etc.
  *
  */
-void __cam_req_mgr_apply_on_bubble(
+static void __cam_req_mgr_apply_on_bubble(
 	struct cam_req_mgr_core_link    *link,
 	struct cam_req_mgr_error_notify *err_info)
 {
@@ -3476,7 +3484,7 @@ void __cam_req_mgr_apply_on_bubble(
  *
  * @return: 0 on success.
  */
-int cam_req_mgr_process_error(void *priv, void *data)
+static int cam_req_mgr_process_error(void *priv, void *data)
 {
 	int                                  rc = 0, idx = -1;
 	int                                  i, slot_diff;
@@ -3597,7 +3605,7 @@ end:
  *
  * @return: 0 on success.
  */
-int cam_req_mgr_process_stop(void *priv, void *data)
+static int cam_req_mgr_process_stop(void *priv, void *data)
 {
 	int                                  rc = 0;
 	struct cam_req_mgr_core_link        *link = NULL;
@@ -3806,6 +3814,16 @@ static int cam_req_mgr_cb_add_req(struct cam_req_mgr_add_request *add_req)
 		link->state);
 
 	mutex_lock(&link->lock);
+
+	/*
+	 * UAF mitigation: Check if in_q was freed
+	 */
+	if (!link->req.in_q) {
+		CAM_ERR(CAM_CRM, "in_q freed for link %x", add_req->link_hdl);
+		mutex_unlock(&link->lock);
+		return -EINVAL;
+	}
+
 	/* Validate if req id is present in input queue */
 	idx = __cam_req_mgr_find_slot_for_req(link->req.in_q, add_req->req_id);
 	if (idx < 0) {
@@ -5211,7 +5229,7 @@ end:
 	return rc;
 }
 
-int cam_req_mgr_rearrange_devs(
+static int cam_req_mgr_rearrange_devs(
 	struct cam_req_mgr_core_link       *link)
 {
 	int i, rc = 0;

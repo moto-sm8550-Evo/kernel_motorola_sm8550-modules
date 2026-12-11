@@ -8,6 +8,7 @@
 #define __H_HFI_PROPERTY_H__
 
 //todo: DP: remove below header
+#include <linux/minmax.h>
 #include <linux/types.h>
 
 #define HFI_PROP_BEGIN                                          0x03000000

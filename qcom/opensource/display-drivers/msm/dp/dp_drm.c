@@ -60,6 +60,7 @@ void convert_to_drm_mode(const struct dp_display_mode *dp_mode,
 }
 
 static int dp_bridge_attach(struct drm_bridge *dp_bridge,
+			    struct drm_encoder *encoder,
 				enum drm_bridge_attach_flags flags)
 {
 	struct dp_bridge *bridge = to_dp_bridge(dp_bridge);
@@ -554,7 +555,7 @@ int dp_connector_atomic_check(struct drm_connector *connector,
 		sde_conn->colorspace_updated = true;
 	}
 
-	return 0;
+	return dp_mst_root_atomic_check(c_state);
 }
 
 int dp_connector_get_modes(struct drm_connector *connector,
@@ -750,7 +751,7 @@ int dp_connector_install_properties(void *display, struct drm_connector *conn)
 	 */
 	if (!base_conn->colorspace_property) {
 		/* This is the base connector. create the drm property */
-		rc = drm_mode_create_dp_colorspace_property(base_conn);
+		rc = drm_mode_create_dp_colorspace_property(base_conn, 0);
 		if (rc)
 			return rc;
 	} else {

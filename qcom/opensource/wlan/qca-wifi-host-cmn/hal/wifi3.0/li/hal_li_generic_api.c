@@ -1134,6 +1134,20 @@ static QDF_STATUS hal_reo_status_update_li(hal_soc_handle_t hal_soc_hdl,
 					hal_soc_hdl);
 		*num_ref = reo_status_ref->rx_queue_status.header.cmd_num;
 		break;
+	case HAL_REO_QUEUE_1K_STATS_STATUS_TLV:
+		/*
+		 * Firmware may append this TLV right after the standard REO
+		 * queue stats status when REO_GET_QUEUE_STATS_STATUS
+		 * GET_QUEUE_1K_STATS_STATUS_TO_FOLLOW is set. This legacy HAL
+		 * has no parser for the extra 1K payload, so acknowledge the
+		 * descriptor with a command id that matches no posted command:
+		 * the status ring keeps draining instead of handing every
+		 * descriptor back as a failure (which also used to leave the
+		 * matching reo_cmd unreleased and the rx hw stats request
+		 * permanently pending).
+		 */
+		*num_ref = HAL_REO_INVALID_CMD_NUM;
+		break;
 	default:
 		QDF_TRACE(QDF_MODULE_ID_DP_REO, QDF_TRACE_LEVEL_WARN,
 			  "hal_soc %pK: no handler for TLV:%d",

@@ -1,0 +1,3 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/usb/typec/mux -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += fsa4480.o
+ccflags-y += -include $(src)/../soc_config.h

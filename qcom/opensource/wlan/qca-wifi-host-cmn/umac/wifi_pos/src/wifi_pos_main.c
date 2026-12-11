@@ -90,7 +90,7 @@ static uint8_t *
 wifi_pos_prepare_reg_resp(uint32_t *rsp_len,
 			  struct app_reg_rsp_vdev_info *vdevs_info)
 {
-	uint32_t *nl_sign;
+	uint32_t nl_sign = NL_ENABLE_OEM_REQ_RSP;
 	uint8_t *resp_buf;
 	struct wifi_app_reg_rsp *app_reg_rsp;
 
@@ -110,8 +110,8 @@ wifi_pos_prepare_reg_resp(uint32_t *rsp_len,
 	qdf_mem_copy(&app_reg_rsp->vdevs, vdevs_info,
 		     sizeof(struct app_reg_rsp_vdev_info) * vdev_idx);
 
-	nl_sign = (uint32_t *)&app_reg_rsp->vdevs[vdev_idx];
-	*nl_sign |= NL_ENABLE_OEM_REQ_RSP;
+	qdf_mem_copy(&app_reg_rsp->vdevs[vdev_idx], &nl_sign,
+		     sizeof(nl_sign));
 
 	return resp_buf;
 }
@@ -1260,7 +1260,7 @@ QDF_STATUS wifi_pos_populate_caps(struct wlan_objmgr_psoc *psoc,
 	if (!ch_list)
 		return QDF_STATUS_E_NOMEM;
 
-	strlcpy(caps->oem_target_signature,
+	strscpy(caps->oem_target_signature,
 		OEM_TARGET_SIGNATURE,
 		OEM_TARGET_SIGNATURE_LEN);
 	caps->oem_target_type = wifi_pos_obj->oem_target_type;

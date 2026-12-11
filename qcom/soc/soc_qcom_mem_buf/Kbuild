@@ -1,0 +1,6 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/soc/qcom/mem_buf -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += mem_buf.o mem_buf_dev.o mem_buf_msgq.o
+mem_buf-y := mem-buf.o mem-buf-gh.o
+mem_buf_dev-y := mem-buf-dev.o mem_buf_dma_buf.o mem-buf-ids.o mem-buf-dev-gh.o
+mem_buf_msgq-y := mem-buf-msgq.o
+ccflags-y += -include $(src)/../soc_config.h

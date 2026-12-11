@@ -15,6 +15,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/of_platform.h>
 #include <sound/soc.h>
+#include "soc_multi_compat.h"
 #include <sound/tlv.h>
 #include <soc/soundwire.h>
 #include <sound/soc.h>

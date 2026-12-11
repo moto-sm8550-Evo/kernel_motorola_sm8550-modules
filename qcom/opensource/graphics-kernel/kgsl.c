@@ -17,6 +17,7 @@
 #include <linux/mman.h>
 #include <linux/mm_types.h>
 #include <linux/msm_kgsl.h>
+#include <linux/msm_sysstats.h>
 #include <linux/of.h>
 #include <linux/of_fdt.h>
 #include <linux/pm_runtime.h>
@@ -24,9 +25,9 @@
 #include <linux/security.h>
 #include <linux/sort.h>
 #include <linux/string_helpers.h>
+#include <linux/sysrq.h>
 #include <soc/qcom/of_common.h>
 #include <soc/qcom/secure_buffer.h>
-#include <soc/qcom/boot_stats.h>
 
 #include "kgsl_compat.h"
 #include "kgsl_debugfs.h"
@@ -354,29 +355,20 @@ static const struct kgsl_memdesc_ops kgsl_dmabuf_ops = {
 
 static void kgsl_destroy_anon(struct kgsl_memdesc *memdesc)
 {
-	int i = 0, j;
+	unsigned int i;
 	struct scatterlist *sg;
-	struct page *page;
 
 	if (memdesc->priv & KGSL_MEMDESC_MAPPED)
 		return;
 
-	for_each_sg(memdesc->sgt->sgl, sg, memdesc->sgt->nents, i) {
-		page = sg_page(sg);
-		for (j = 0; j < (sg->length >> PAGE_SHIFT); j++) {
+	for_each_sgtable_sg(memdesc->sgt, sg, i) {
+		unsigned long npages = sg->length >> PAGE_SHIFT;
+		unsigned long p;
+		bool dirty = !(memdesc->flags & KGSL_MEMFLAGS_GPUREADONLY);
 
-			/*
-			 * Mark the page in the scatterlist as dirty if they
-			 * were writable by the GPU.
-			 */
-			if (!(memdesc->flags & KGSL_MEMFLAGS_GPUREADONLY))
-				set_page_dirty_lock(nth_page(page, j));
-
-			/*
-			 * Put the page reference taken using get_user_pages
-			 * during memdesc_sg_virt.
-			 */
-			put_page(nth_page(page, j));
+		for (p = 0; p < npages; p++) {
+			struct page *pg = pfn_to_page(page_to_pfn(sg_page(sg)) + p);
+			unpin_user_pages_dirty_lock(&pg, 1, dirty);
 		}
 	}
 
@@ -959,6 +951,7 @@ static void kgsl_destroy_process_private(struct kref *kref)
 
 	kfree(private->cmdline);
 	put_pid(private->pid);
+	mmdrop(private->mm);
 	idr_destroy(&private->mem_idr);
 	idr_destroy(&private->syncsource_idr);
 
@@ -1090,7 +1083,7 @@ static void _log_gpu_work_events(struct work_struct *work)
 
 static void kgsl_work_period_timer(struct timer_list *t)
 {
-	struct kgsl_device *device = from_timer(device, t, work_period_timer);
+	struct kgsl_device *device = timer_container_of(device, t, work_period_timer);
 
 	queue_work(kgsl_driver.lockless_workqueue, &device->work_period_ws);
 }
@@ -1175,6 +1168,8 @@ static struct kgsl_process_private *kgsl_process_private_new(
 
 	private->fd_count = 1;
 	private->pid = cur_pid;
+	private->mm = current->mm;
+	mmgrab(current->mm);
 	get_task_comm(private->comm, current->group_leader);
 	private->cmdline = kstrdup_quotable_cmdline(current, GFP_KERNEL);
 
@@ -1197,6 +1192,7 @@ static struct kgsl_process_private *kgsl_process_private_new(
 		idr_destroy(&private->mem_idr);
 		idr_destroy(&private->syncsource_idr);
 		put_pid(private->pid);
+		mmdrop(private->mm);
 
 		kfree(private);
 		private = ERR_PTR(err);
@@ -1394,9 +1390,13 @@ static int kgsl_release(struct inode *inodep, struct file *filep)
 {
 	struct kgsl_device_private *dev_priv = filep->private_data;
 	struct kgsl_device *device = dev_priv->device;
-	int result;
+	int result, rpm_ret;
 
 	filep->private_data = NULL;
+
+	rpm_ret = pm_runtime_get_sync(&device->pdev->dev);
+	if (rpm_ret < 0)
+		pm_runtime_put_noidle(&device->pdev->dev);
 
 	/* Release the contexts for the file */
 	device_release_contexts(dev_priv);
@@ -1408,7 +1408,8 @@ static int kgsl_release(struct inode *inodep, struct file *filep)
 	device->ftbl->device_private_destroy(dev_priv);
 
 	result = kgsl_close_device(device);
-	pm_runtime_put(&device->pdev->dev);
+	if (rpm_ret >= 0)
+		pm_runtime_put(&device->pdev->dev);
 
 	return result;
 }
@@ -1444,6 +1445,7 @@ static int kgsl_open(struct inode *inodep, struct file *filep)
 
 	result = pm_runtime_get_sync(&device->pdev->dev);
 	if (result < 0) {
+		pm_runtime_put_noidle(&device->pdev->dev);
 		dev_err(device->dev,
 			     "Runtime PM: Unable to wake up the device, rc = %d\n",
 			     result);
@@ -1480,8 +1482,8 @@ err:
 	if (result) {
 		filep->private_data = NULL;
 		kfree(dev_priv);
-		pm_runtime_put(&device->pdev->dev);
 	}
+	pm_runtime_put(&device->pdev->dev);
 	return result;
 }
 
@@ -2808,7 +2810,7 @@ static int check_vma(unsigned long hostptr, u64 size)
 static int memdesc_sg_virt(struct kgsl_memdesc *memdesc, unsigned long useraddr)
 {
 	int ret = 0;
-	long npages = 0, i;
+	long npages = 0;
 	size_t sglen = (size_t) (memdesc->size / PAGE_SIZE);
 	struct page **pages = NULL;
 	int write = ((memdesc->flags & KGSL_MEMFLAGS_GPUREADONLY) ? 0 :
@@ -2834,7 +2836,7 @@ static int memdesc_sg_virt(struct kgsl_memdesc *memdesc, unsigned long useraddr)
 		goto out;
 	}
 
-	npages = get_user_pages(useraddr, sglen, write, pages, NULL);
+	npages = pin_user_pages(useraddr, sglen, write | FOLL_LONGTERM, pages);
 	mmap_read_unlock(current->mm);
 
 	ret = (npages < 0) ? (int)npages : 0;
@@ -2859,8 +2861,8 @@ static int memdesc_sg_virt(struct kgsl_memdesc *memdesc, unsigned long useraddr)
 		sg_free_table(memdesc->sgt);
 out:
 	if (ret) {
-		for (i = 0; i < npages; i++)
-			put_page(pages[i]);
+		if (npages > 0)
+			unpin_user_pages(pages, npages);
 
 		kfree(memdesc->sgt);
 		memdesc->sgt = NULL;
@@ -4417,7 +4419,7 @@ kgsl_mmap_memstore(struct file *file, struct kgsl_device *device,
 	if (vma->vm_flags & VM_WRITE)
 		return -EPERM;
 
-	vma->vm_flags &= ~VM_MAYWRITE;
+	vm_flags_clear(vma, VM_MAYWRITE);
 
 	if (memdesc->size  != vma_size) {
 		dev_err(device->dev, "Cannot partially map the memstore\n");
@@ -4426,7 +4428,7 @@ kgsl_mmap_memstore(struct file *file, struct kgsl_device *device,
 
 	vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
 	vma->vm_private_data = memdesc;
-	vma->vm_flags |= memdesc->ops->vmflags;
+	vm_flags_set(vma, memdesc->ops->vmflags);
 	vma->vm_ops = &kgsl_memstore_vm_ops;
 	vma->vm_file = file;
 
@@ -4442,8 +4444,10 @@ static void kgsl_gpumem_vm_open(struct vm_area_struct *vma)
 {
 	struct kgsl_mem_entry *entry = vma->vm_private_data;
 
-	if (!kgsl_mem_entry_get(entry))
+	if (!kgsl_mem_entry_get(entry)) {
 		vma->vm_private_data = NULL;
+		return;
+	}
 
 	atomic_inc(&entry->map_count);
 }
@@ -4604,7 +4608,7 @@ static unsigned long set_svm_area(struct file *file,
 	 * Do additoinal constraints checking on the address. Passing MAP_FIXED
 	 * ensures that the address we want gets checked
 	 */
-	ret = current->mm->get_unmapped_area(file, addr, len, 0,
+	ret = mm_get_unmapped_area(current->mm, file, addr, len, 0,
 		flags & MAP_FIXED);
 
 	/* If it passes, attempt to set the region in the SVM */
@@ -4705,7 +4709,7 @@ kgsl_get_unmapped_area(struct file *file, unsigned long addr,
 	}
 
 	if (!kgsl_memdesc_use_cpu_map(&entry->memdesc)) {
-		val = current->mm->get_unmapped_area(file, addr, len, 0, flags);
+		val = mm_get_unmapped_area(current->mm, file, addr, len, 0, flags);
 		if (IS_ERR_VALUE(val))
 			dev_err_ratelimited(device->dev,
 					       "get_unmapped_area: pid %d addr %lx pgoff %lx len %ld failed error %d\n",
@@ -4740,6 +4744,9 @@ static int kgsl_mmap(struct file *file, struct vm_area_struct *vma)
 	uint64_t flags;
 	int ret;
 
+	if (vma->vm_mm != private->mm)
+		return -EACCES;
+
 	/* Handle leagacy behavior for memstore */
 
 	if (vma_offset == (unsigned long) KGSL_MEMSTORE_TOKEN_ADDRESS)
@@ -4754,7 +4761,7 @@ static int kgsl_mmap(struct file *file, struct vm_area_struct *vma)
 	if (ret)
 		return ret;
 
-	vma->vm_flags |= entry->memdesc.ops->vmflags;
+	vm_flags_set(vma, entry->memdesc.ops->vmflags);
 
 	vma->vm_private_data = entry;
 
@@ -5082,7 +5089,7 @@ error:
 
 void kgsl_device_platform_remove(struct kgsl_device *device)
 {
-	del_timer(&device->work_period_timer);
+	timer_delete(&device->work_period_timer);
 
 	kthread_destroy_worker(device->events_worker);
 
@@ -5104,8 +5111,32 @@ void kgsl_device_platform_remove(struct kgsl_device *device)
 	_unregister_device(device);
 }
 
+#if IS_ENABLED(CONFIG_QCOM_KGSL_MEIZU_DIAGNOSTICS)
+
+static void sysrq_kgsl_usage_processes(int key)
+{
+	pr_info("kgsl useage: %lukB\n",
+		(unsigned long)atomic_long_read(&kgsl_driver.stats.page_alloc) >> 10);
+}
+
+static const struct sysrq_key_op kgsl_usage_sysrq_op = {
+	.handler = sysrq_kgsl_usage_processes,
+	.help_msg = "print-kgsl-memory(y)",
+	.action_msg = "Print kgsl Memory",
+};
+
+static bool kgsl_usage_sysrq_registered;
+#endif
+
 void kgsl_core_exit(void)
 {
+	/* sysstats removed */
+#if IS_ENABLED(CONFIG_QCOM_KGSL_MEIZU_DIAGNOSTICS)
+	if (kgsl_usage_sysrq_registered) {
+		unregister_sysrq_key('y', &kgsl_usage_sysrq_op);
+		kgsl_usage_sysrq_registered = false;
+	}
+#endif
 	kgsl_exit_page_pools();
 	kgsl_eventlog_exit();
 
@@ -5151,7 +5182,7 @@ int __init kgsl_core_init(void)
 {
 	int result = 0;
 
-	place_marker("M - DRIVER KGSL Init");
+	trace_kgsl_boot_marker("M - DRIVER KGSL Init");
 
 	/* alloc major and minor device numbers */
 	result = alloc_chrdev_region(&kgsl_driver.major, 0,
@@ -5175,7 +5206,7 @@ int __init kgsl_core_init(void)
 		goto err;
 	}
 
-	kgsl_driver.class = class_create(THIS_MODULE, "kgsl");
+	kgsl_driver.class = class_create("kgsl");
 
 	if (IS_ERR(kgsl_driver.class)) {
 		result = PTR_ERR(kgsl_driver.class);
@@ -5205,12 +5236,19 @@ int __init kgsl_core_init(void)
 		kobject_create_and_add("proc",
 				       &kgsl_driver.virtdev.kobj);
 
+#if IS_ENABLED(CONFIG_QCOM_KGSL_MEIZU_DIAGNOSTICS)
+	kgsl_usage_sysrq_registered =
+		!register_sysrq_key('y', &kgsl_usage_sysrq_op);
+#endif
+
 	kgsl_core_debugfs_init();
 
 	kgsl_sharedmem_init_sysfs();
 
 	/* Initialize the memory pools */
-	kgsl_probe_page_pools();
+	result = kgsl_probe_page_pools();
+	if (result)
+		goto err;
 
 	INIT_LIST_HEAD(&kgsl_driver.process_list);
 
@@ -5251,7 +5289,8 @@ int __init kgsl_core_init(void)
 	memfree.list = kcalloc(MEMFREE_ENTRIES, sizeof(struct memfree_entry),
 		GFP_KERNEL);
 
-	place_marker("M - DRIVER KGSL Ready");
+	/* sysstats removed */
+	trace_kgsl_boot_marker("M - DRIVER KGSL Ready");
 
 	return 0;
 

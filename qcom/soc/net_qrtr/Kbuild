@@ -1,0 +1,8 @@
+ccflags-y := -I$(src) -I$(srctree)/net/qrtr -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += qrtr-mhi.o
+qrtr-mhi-y := mhi.o
+obj-m += qrtr-smd.o
+qrtr-smd-y := smd.o
+obj-m += qrtr.o
+qrtr-y := af_qrtr.o ns.o
+ccflags-y += -include $(src)/../soc_config.h

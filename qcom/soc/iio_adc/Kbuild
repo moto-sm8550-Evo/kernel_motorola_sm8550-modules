@@ -1,0 +1,4 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/iio/adc -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += qcom-spmi-adc5-gen3.o
+obj-m += qcom-vadc-common.o
+ccflags-y += -include $(src)/../soc_config.h

@@ -1,0 +1,4 @@
+ccflags-y := -I$(src) -I$(srctree)/net/bluetooth/hidp -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += hidp.o
+hidp-y := core.o sock.o
+ccflags-y += -include $(src)/../soc_config.h

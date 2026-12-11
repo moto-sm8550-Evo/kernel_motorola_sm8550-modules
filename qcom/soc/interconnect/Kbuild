@@ -1,0 +1,5 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/interconnect -Wno-unused-function -Wno-unused-variable -Wno-format
+icc-bcm-voter-objs := bcm-voter.o
+qnoc-sm8550-objs := sm8550.o
+obj-m += icc-clk.o icc-bcm-voter.o icc-rpmh.o qnoc-sm8550.o
+ccflags-y += -include $(src)/../soc_config.h

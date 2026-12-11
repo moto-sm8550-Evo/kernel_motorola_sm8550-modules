@@ -1,0 +1,4 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/iommu/arm/arm-smmu -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += arm_smmu.o
+arm_smmu-y := arm-smmu.o arm-smmu-impl.o arm-smmu-nvidia.o arm-smmu-qcom.o arm-smmu-kalama-pt.o
+ccflags-y += -include $(src)/../soc_config.h

@@ -1,0 +1,4 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/soc/qcom/memshare -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += heap_mem_ext_v01.o
+obj-m += msm_memshare.o
+ccflags-y += -include $(src)/../soc_config.h

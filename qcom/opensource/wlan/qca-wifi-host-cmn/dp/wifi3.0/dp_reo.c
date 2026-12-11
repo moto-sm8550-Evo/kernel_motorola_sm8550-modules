@@ -29,6 +29,12 @@
 	__QDF_TRACE_FL(QDF_TRACE_LEVEL_INFO_HIGH, QDF_MODULE_ID_DP_REO, ## params)
 #define dp_reo_debug(params...) QDF_TRACE_DEBUG(QDF_MODULE_ID_DP_REO, params)
 
+/* Hard stop for a single REO status ring drain pass. The ring is at most a
+ * few thousand descriptors; hitting this means the ring did not drain and we
+ * must not spin forever inside a softirq with interrupts disabled.
+ */
+#define DP_REO_STATUS_MAX_DESC_PER_PASS 4096
+
 #ifdef WLAN_FEATURE_DP_EVENT_HISTORY
 /**
  * dp_reo_cmd_srng_event_record() - Record reo cmds posted
@@ -160,6 +166,12 @@ uint32_t dp_reo_status_ring_handler(struct dp_intr *int_ctx, struct dp_soc *soc)
 	while (reo_desc) {
 		uint16_t tlv = HAL_GET_TLV(reo_desc);
 		QDF_STATUS status;
+
+		if (processed_count >= DP_REO_STATUS_MAX_DESC_PER_PASS) {
+			dp_reo_err("REO status ring: %d descs in one pass, stop",
+				   processed_count);
+			break;
+		}
 
 		processed_count++;
 

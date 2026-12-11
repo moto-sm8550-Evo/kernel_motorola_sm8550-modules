@@ -1,0 +1,4 @@
+ccflags-y := -I$(src) -I$(srctree)/sound/usb/qcom -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += snd-usb-audio-qmi.o
+snd-usb-audio-qmi-y := usb_audio_qmi_v01.o qc_audio_offload.o mixer_usb_offload.o
+ccflags-y += -include $(src)/../soc_config.h

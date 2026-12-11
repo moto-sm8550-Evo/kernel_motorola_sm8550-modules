@@ -4,6 +4,7 @@
  * Copyright (c) 2022-2025, Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include "cam_sensor_dev.h"
 #include <linux/module.h>
 #include <cam_sensor_cmn_header.h>
 #include "cam_sensor_core.h"
@@ -17,7 +18,6 @@
 #define CAM_SENSOR_PIPELINE_DELAY_MASK        0xFF
 #define CAM_SENSOR_MODESWITCH_DELAY_SHIFT     8
 
-extern struct completion *cam_sensor_get_i3c_completion(uint32_t index);
 
 static int cam_sensor_notify_v4l2_error_event(
 	struct cam_sensor_ctrl_t *s_ctrl,
@@ -312,6 +312,16 @@ static int32_t cam_sensor_pkt_parse(struct cam_sensor_ctrl_t *s_ctrl,
 
 	if (csl_packet->header.request_id > s_ctrl->last_flush_req)
 		s_ctrl->last_flush_req = 0;
+
+	if ((int64_t)csl_packet->header.request_id < 0) {
+		CAM_ERR(CAM_SENSOR,
+			"Invalid request_id: %lld for opcode: 0x%x on %s, rejecting packet",
+			(int64_t)csl_packet->header.request_id,
+			csl_packet->header.op_code & 0xFFFFFF,
+			s_ctrl->sensor_name);
+		rc = -EINVAL;
+		goto end;
+	}
 
 	prev_updated_req = s_ctrl->last_updated_req;
 	s_ctrl->is_res_info_updated = false;
@@ -627,7 +637,7 @@ static int32_t cam_sensor_i2c_modes_util(
 	return rc;
 }
 
-int32_t cam_sensor_update_i2c_info(struct cam_cmd_i2c_info *i2c_info,
+static int32_t cam_sensor_update_i2c_info(struct cam_cmd_i2c_info *i2c_info,
 	struct cam_sensor_ctrl_t *s_ctrl)
 {
 	int32_t rc = 0;
@@ -655,7 +665,7 @@ int32_t cam_sensor_update_i2c_info(struct cam_cmd_i2c_info *i2c_info,
 	return rc;
 }
 
-int32_t cam_sensor_update_slave_info(void *probe_info,
+static int32_t cam_sensor_update_slave_info(void *probe_info,
 	uint32_t cmd, struct cam_sensor_ctrl_t *s_ctrl, uint8_t probe_ver)
 {
 	int32_t rc = 0;
@@ -720,7 +730,7 @@ int32_t cam_sensor_update_slave_info(void *probe_info,
 	return rc;
 }
 
-int32_t cam_handle_cmd_buffers_for_probe(void *cmd_buf,
+static int32_t cam_handle_cmd_buffers_for_probe(void *cmd_buf,
 	struct cam_sensor_ctrl_t *s_ctrl,
 	int32_t cmd_buf_num, uint32_t cmd,
 	uint32_t cmd_buf_length, size_t remain_len,
@@ -818,7 +828,7 @@ int32_t cam_handle_cmd_buffers_for_probe(void *cmd_buf,
 	return rc;
 }
 
-int32_t cam_handle_mem_ptr(uint64_t handle, uint32_t cmd,
+static int32_t cam_handle_mem_ptr(uint64_t handle, uint32_t cmd,
 	struct cam_sensor_ctrl_t *s_ctrl)
 {
 	int rc = 0, i;
@@ -926,7 +936,7 @@ put_ref:
 	return rc;
 }
 
-void cam_sensor_query_cap(struct cam_sensor_ctrl_t *s_ctrl,
+static void cam_sensor_query_cap(struct cam_sensor_ctrl_t *s_ctrl,
 	struct  cam_sensor_query_cap *query_cap)
 {
 	query_cap->pos_roll = s_ctrl->sensordata->pos_roll;
@@ -1005,9 +1015,9 @@ void cam_sensor_shutdown(struct cam_sensor_ctrl_t *s_ctrl)
 	s_ctrl->sensor_state = CAM_SENSOR_INIT;
 }
 
-int cam_sensor_match_id(struct cam_sensor_ctrl_t *s_ctrl)
+static int cam_sensor_match_id(struct cam_sensor_ctrl_t *s_ctrl)
 {
-	int rc = 0;
+	int rc = 0, i;
 #ifdef CONFIG_CAM_SENSOR_PROBE_DEBUG
 	int retries = 5;
 	bool matched = false;
@@ -1027,6 +1037,7 @@ int cam_sensor_match_id(struct cam_sensor_ctrl_t *s_ctrl)
 		return rc;
 
 #ifdef CONFIG_CAM_SENSOR_PROBE_DEBUG
+	(void)i;
 	while (retries-- && !matched) {
 		rc = camera_io_dev_read(
 			&(s_ctrl->io_master_info),
@@ -1048,27 +1059,38 @@ int cam_sensor_match_id(struct cam_sensor_ctrl_t *s_ctrl)
 					return -ENODEV;
 		}
 	}
-#else
-	rc = camera_io_dev_read(
-		&(s_ctrl->io_master_info),
-		slave_info->sensor_id_reg_addr,
-		&chipid, s_ctrl->sensor_probe_addr_type,
-		s_ctrl->sensor_probe_data_type, true);
-
-	CAM_DBG(CAM_SENSOR, "%s read id: 0x%x expected id 0x%x:",
-		s_ctrl->sensor_name, chipid, slave_info->sensor_id);
-
-	if (cam_sensor_id_by_mask(s_ctrl, chipid) != slave_info->sensor_id) {
-		CAM_WARN(CAM_SENSOR, "%s read id: 0x%x expected id 0x%x:",
-				s_ctrl->sensor_name, chipid,
-				slave_info->sensor_id);
-		return -ENODEV;
-	}
-#endif
 	return rc;
+#else
+	/* The sensor does not always answer correctly on the first read right
+	 * after the power sequence; retry the identification a few times.
+	 */
+	for (i = 0; i < 6; i++) {
+		chipid = 0;
+		rc = camera_io_dev_read(
+			&(s_ctrl->io_master_info),
+			slave_info->sensor_id_reg_addr,
+			&chipid, s_ctrl->sensor_probe_addr_type,
+			s_ctrl->sensor_probe_data_type, true);
+
+		CAM_DBG(CAM_SENSOR, "%s read id: 0x%x expected id 0x%x:",
+			s_ctrl->sensor_name, chipid, slave_info->sensor_id);
+
+		if (!rc &&
+			(cam_sensor_id_by_mask(s_ctrl, chipid) ==
+				slave_info->sensor_id))
+			return 0;
+
+		usleep_range(5000, 7000);
+	}
+
+	CAM_WARN(CAM_SENSOR, "%s read id: 0x%x expected id 0x%x:",
+			s_ctrl->sensor_name, chipid, slave_info->sensor_id);
+
+	return rc < 0 ? rc : -ENODEV;
+#endif
 }
 
-int cam_sensor_stream_off(struct cam_sensor_ctrl_t *s_ctrl)
+static int cam_sensor_stream_off(struct cam_sensor_ctrl_t *s_ctrl)
 {
 	int               rc = 0;
 	struct timespec64 ts;
@@ -1756,7 +1778,7 @@ int cam_sensor_publish_dev_info(struct cam_req_mgr_device_info *info)
 	}
 
 	info->dev_id = CAM_REQ_MGR_DEVICE_SENSOR;
-	strlcpy(info->name, CAM_SENSOR_NAME, sizeof(info->name));
+	strscpy(info->name, CAM_SENSOR_NAME, sizeof(info->name));
 	if (s_ctrl->num_batched_frames >= 2) {
 		info->p_delay = 1;
 		info->m_delay = s_ctrl->modeswitch_delay;

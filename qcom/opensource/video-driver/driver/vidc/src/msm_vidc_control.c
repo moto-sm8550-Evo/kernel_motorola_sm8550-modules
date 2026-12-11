@@ -193,9 +193,9 @@ static const char * const * msm_vidc_get_qmenu_type(
 		return mpeg_video_avc_coding_layer;
 	case V4L2_CID_MPEG_VIDEO_HEVC_PROFILE:
 		return mpeg_video_hevc_profile;
-	case V4L2_CID_MPEG_VIDEO_AV1_PROFILE:
+	case V4L2_CID_MPEG_VIDC_AV1_PROFILE:
 		return av1_profile;
-	case V4L2_CID_MPEG_VIDEO_AV1_LEVEL:
+	case V4L2_CID_MPEG_VIDC_AV1_LEVEL:
 		return av1_level;
 	case V4L2_CID_MPEG_VIDEO_AV1_TIER:
 		return av1_tier;
@@ -331,7 +331,7 @@ static int msm_vidc_packetize_control(struct msm_vidc_inst *inst,
 	void *hfi_val, u32 payload_size, const char *func)
 {
 	int rc = 0;
-	u64 payload = 0;
+	u32 payload = 0;
 
 	if (payload_size > sizeof(u32)) {
 		i_vpr_e(inst, "%s: payload size is more than u32 for cap[%d] %s\n",
@@ -778,7 +778,7 @@ error:
 	return rc;
 }
 
-void msm_vidc_add_volatile_flag(struct v4l2_ctrl *ctrl)
+static void msm_vidc_add_volatile_flag(struct v4l2_ctrl *ctrl)
 {
 	if (ctrl->id == V4L2_CID_MIN_BUFFERS_FOR_OUTPUT ||
 		ctrl->id == V4L2_CID_MIN_BUFFERS_FOR_CAPTURE ||
@@ -2043,7 +2043,6 @@ int msm_vidc_adjust_layer_count(void *instance, struct v4l2_ctrl *ctrl)
 {
 	int rc = 0;
 	s32 client_layer_count;
-	u32 vbv_delay_value = 0;
 	struct msm_vidc_inst_capability *capability;
 	struct msm_vidc_inst *inst = (struct msm_vidc_inst *) instance;
 
@@ -2062,20 +2061,9 @@ int msm_vidc_adjust_layer_count(void *instance, struct v4l2_ctrl *ctrl)
 		META_EVA_STATS, __func__))
 		return -EINVAL;
 
-	// Get VBV delay
-	if (msm_vidc_get_parent_value(inst, ENH_LAYER_COUNT,
-		VBV_DELAY, &vbv_delay_value, __func__))
-		return -EINVAL;
-
 	if (!inst->bufq[OUTPUT_PORT].vb2q->streaming) {
-		if(vbv_delay_value >= 34 && vbv_delay_value <= 100){
-			// Keep the layer count to Minimum
-			rc = msm_vidc_adjust_static_layer_count_and_type(inst,
-					inst->capabilities->cap[ENH_LAYER_COUNT].min);
-		}else{
-			rc = msm_vidc_adjust_static_layer_count_and_type(inst,
+		rc = msm_vidc_adjust_static_layer_count_and_type(inst,
 				client_layer_count);
-		}
 		if (rc)
 			goto exit;
 	} else {
@@ -2087,11 +2075,6 @@ int msm_vidc_adjust_layer_count(void *instance, struct v4l2_ctrl *ctrl)
 				client_layer_count =
 					inst->capabilities->cap[ENH_LAYER_COUNT].max;
 
-			// Keep the layer count to Minimum
-			if(vbv_delay_value >= 34 && vbv_delay_value <= 100){
-				client_layer_count =
-					inst->capabilities->cap[ENH_LAYER_COUNT].min;
-			}
 
 			msm_vidc_update_cap_value(inst, ENH_LAYER_COUNT,
 				client_layer_count, __func__);
@@ -2108,7 +2091,6 @@ int msm_vidc_adjust_gop_size(void *instance, struct v4l2_ctrl *ctrl)
 	struct msm_vidc_inst *inst = (struct msm_vidc_inst *)instance;
 	s32 adjusted_value, enh_layer_count = -1;
 	u32 min_gop_size, num_subgops;
-	u32 vbv_delay_value = 0;
 
 	if (!inst || !inst->capabilities) {
 		d_vpr_e("%s: invalid params\n", __func__);
@@ -2117,20 +2099,6 @@ int msm_vidc_adjust_gop_size(void *instance, struct v4l2_ctrl *ctrl)
 	capability = inst->capabilities;
 
 	adjusted_value = ctrl ? ctrl->val : capability->cap[GOP_SIZE].value;
-
-	if (msm_vidc_get_parent_value(inst, GOP_SIZE,
-		VBV_DELAY, &vbv_delay_value, __func__))
-		return -EINVAL;
-
-	/*
-	Check for VBV Delay value
-	For VBV Delay [34 to 100] Infinite GoP must be set
-	*/
-	if(vbv_delay_value >= 34 && vbv_delay_value <= 100){
-		// Set GoP to infinite
-		adjusted_value = inst->capabilities->cap[GOP_SIZE].max;
-		goto exit;
-	}
 
 	if (msm_vidc_get_parent_value(inst, GOP_SIZE,
 		ENH_LAYER_COUNT, &enh_layer_count, __func__))
@@ -4623,7 +4591,7 @@ int msm_vidc_set_ir_period(void *instance,
 		ir_type = HFI_PROP_IR_CYCLIC_PERIOD;
 	} else {
 		i_vpr_e(inst, "%s: invalid ir_type %d\n",
-			__func__, inst->capabilities->cap[IR_TYPE]);
+			__func__, inst->capabilities->cap[IR_TYPE].value);
 		return -EINVAL;
 	}
 
@@ -4739,26 +4707,6 @@ int msm_vidc_set_u32_enum(void *instance,
 	return rc;
 }
 
-int msm_vidc_set_s32(void *instance,
-	enum msm_vidc_inst_capability_type cap_id)
-{
-	int rc = 0;
-	struct msm_vidc_inst *inst = (struct msm_vidc_inst *)instance;
-	s32 hfi_value = 0;
-
-	if (!inst || !inst->capabilities) {
-		d_vpr_e("%s: invalid params\n", __func__);
-		return -EINVAL;
-	}
-	hfi_value = inst->capabilities->cap[cap_id].value;
-
-	rc = msm_vidc_packetize_control(inst, cap_id, HFI_PAYLOAD_S32,
-		&hfi_value, sizeof(s32), __func__);
-	if (rc)
-		return rc;
-
-	return rc;
-}
 
 int msm_vidc_v4l2_menu_to_hfi(struct msm_vidc_inst *inst,
 	enum msm_vidc_inst_capability_type cap_id, u32 *value)
@@ -4832,11 +4780,11 @@ int msm_vidc_v4l2_to_hfi_enum(struct msm_vidc_inst *inst,
 	case V4L2_CID_MPEG_VIDEO_HEVC_PROFILE:
 	case V4L2_CID_MPEG_VIDEO_H264_PROFILE:
 	case V4L2_CID_MPEG_VIDEO_VP9_PROFILE:
-	case V4L2_CID_MPEG_VIDEO_AV1_PROFILE:
+	case V4L2_CID_MPEG_VIDC_AV1_PROFILE:
 	case V4L2_CID_MPEG_VIDEO_HEVC_LEVEL:
 	case V4L2_CID_MPEG_VIDEO_H264_LEVEL:
 	case V4L2_CID_MPEG_VIDEO_VP9_LEVEL:
-	case V4L2_CID_MPEG_VIDEO_AV1_LEVEL:
+	case V4L2_CID_MPEG_VIDC_AV1_LEVEL:
 	case V4L2_CID_MPEG_VIDEO_HEVC_TIER:
 	case V4L2_CID_MPEG_VIDEO_AV1_TIER:
 	case V4L2_CID_MPEG_VIDC_VIDEO_BLUR_TYPES:

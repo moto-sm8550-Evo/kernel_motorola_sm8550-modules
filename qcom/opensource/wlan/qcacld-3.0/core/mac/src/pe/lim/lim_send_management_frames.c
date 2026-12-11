@@ -1276,7 +1276,7 @@ void lim_send_mscs_req_action_frame(struct mac_context *mac,
 			bytes);
 	}
 
-	bytes = payload + sizeof(struct qdf_mac_addr);
+	bytes = payload + sizeof(tSirMacMgmtHdr);
 
 	qdf_status = cds_packet_alloc((uint16_t) bytes, (void **)&frame,
 				      (void **)&packet);
@@ -5529,12 +5529,9 @@ lim_send_radio_measure_report_action_frame(struct mac_context *mac,
 	uint8_t smeSessionId = 0;
 	bool is_last_report = false;
 
-	/* Malloc size of (tDot11fIEMeasurementReport) * (num_report - 1)
-	 * as memory for one Dot11fIEMeasurementReport is already calculated.
-	 */
 	tDot11fRadioMeasurementReport *frm =
 		qdf_mem_malloc(sizeof(tDot11fRadioMeasurementReport) +
-		(sizeof(tDot11fIEMeasurementReport) * (num_report - 1)));
+		(sizeof(tDot11fIEMeasurementReport) * num_report));
 	if (!frm)
 		return QDF_STATUS_E_NOMEM;
 

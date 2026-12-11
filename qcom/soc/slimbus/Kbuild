@@ -1,0 +1,6 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/slimbus -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += slim-qcom-ngd-ctrl.o
+slim-qcom-ngd-ctrl-y := qcom-ngd-ctrl.o
+obj-m += slimbus.o
+slimbus-y := core.o messaging.o sched.o stream.o
+ccflags-y += -include $(src)/../soc_config.h

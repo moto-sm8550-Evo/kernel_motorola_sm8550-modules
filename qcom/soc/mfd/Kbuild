@@ -1,0 +1,4 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/mfd -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += qcom-i2c-pmic.o
+obj-m += qcom-spmi-pmic.o
+ccflags-y += -include $(src)/../soc_config.h

@@ -1,0 +1,7 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/regulator -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += gdsc-regulator.o
+obj-m += proxy-consumer.o
+obj-m += qcom-pm8008-split-regulator.o
+obj-m += qti-ocp-notifier.o
+obj-m += rpmh-regulator.o
+ccflags-y += -include $(src)/../soc_config.h

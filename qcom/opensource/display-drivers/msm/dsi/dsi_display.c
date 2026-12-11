@@ -9,6 +9,7 @@
 #include <linux/of_gpio.h>
 #include <linux/err.h>
 #include <linux/version.h>
+#include <video/mipi_display.h>
 
 #include "msm_drv.h"
 #include "sde_connector.h"
@@ -284,7 +285,7 @@ int dsi_display_set_backlight(struct drm_connector *connector,
 	/* use bl_temp as index of dimming bl lut to find the dimming panel backlight */
 	if (bl_temp != 0 && panel->bl_config.dimming_bl_lut &&
 	    bl_temp < panel->bl_config.dimming_bl_lut->length) {
-		DSI_DEBUG("before dimming bl_temp = %u, after dimming bl_temp = %lu\n",
+		DSI_DEBUG("before dimming bl_temp = %llu, after dimming bl_temp = %u\n",
 			bl_temp, panel->bl_config.dimming_bl_lut->mapped_bl[bl_temp]);
 		bl_temp = panel->bl_config.dimming_bl_lut->mapped_bl[bl_temp];
 	}
@@ -409,7 +410,7 @@ static void dsi_display_aspace_cb_locked(void *cb_data, bool is_detach)
 {
 	struct dsi_display *display;
 	struct dsi_display_ctrl *display_ctrl;
-	int rc, cnt;
+	int cnt;
 
 	if (!cb_data) {
 		DSI_ERR("aspace cb called with invalid cb_data\n");
@@ -430,12 +431,12 @@ static void dsi_display_aspace_cb_locked(void *cb_data, bool is_detach)
 		/* return the virtual address mapping */
 		msm_gem_put_vaddr(display->tx_cmd_buf);
 		msm_gem_vunmap(display->tx_cmd_buf, OBJ_LOCK_NORMAL);
+		display->vaddr = NULL;
 
 	} else {
-		rc = msm_gem_get_iova(display->tx_cmd_buf,
-				display->aspace, &(display->cmd_buffer_iova));
-		if (rc) {
-			DSI_ERR("failed to get the iova rc %d\n", rc);
+		display->cmd_buffer_iova = msm_gem_iova(display->tx_cmd_buf, display->aspace);
+		if (!display->cmd_buffer_iova) {
+			DSI_ERR("command buffer was not remapped\n");
 			goto end;
 		}
 
@@ -443,7 +444,8 @@ static void dsi_display_aspace_cb_locked(void *cb_data, bool is_detach)
 			(void *) msm_gem_get_vaddr(display->tx_cmd_buf);
 
 		if (IS_ERR_OR_NULL(display->vaddr)) {
-			DSI_ERR("failed to get va rc %d\n", rc);
+			display->vaddr = NULL;
+			DSI_ERR("failed to map command buffer\n");
 			goto end;
 		}
 	}
@@ -563,9 +565,10 @@ static int dsi_host_alloc_cmd_tx_buffer(struct dsi_display *display)
 			SZ_4K,
 			MSM_BO_UNCACHED);
 
-	if ((display->tx_cmd_buf) == NULL) {
+	if (IS_ERR_OR_NULL(display->tx_cmd_buf)) {
 		DSI_ERR("Failed to allocate cmd tx buf memory\n");
-		rc = -ENOMEM;
+		rc = display->tx_cmd_buf ? PTR_ERR(display->tx_cmd_buf) : -ENOMEM;
+		display->tx_cmd_buf = NULL;
 		goto error;
 	}
 
@@ -578,7 +581,7 @@ static int dsi_host_alloc_cmd_tx_buffer(struct dsi_display *display)
 		display->aspace = NULL;
 		DSI_DEBUG("IOMMU not present, relying on VRAM\n");
 	} else if (IS_ERR_OR_NULL(display->aspace)) {
-		rc = PTR_ERR(display->aspace);
+		rc = display->aspace ? PTR_ERR(display->aspace) : -ENODEV;
 		display->aspace = NULL;
 		DSI_ERR("failed to get aspace %d\n", rc);
 		goto free_gem;
@@ -621,14 +624,32 @@ static int dsi_host_alloc_cmd_tx_buffer(struct dsi_display *display)
 put_iova:
 	msm_gem_put_iova(display->tx_cmd_buf, display->aspace);
 free_aspace_cb:
-	msm_gem_address_space_unregister_cb(display->aspace,
-			dsi_display_aspace_cb_locked, display);
+	if (display->aspace)
+		msm_gem_address_space_unregister_cb(display->aspace,
+				dsi_display_aspace_cb_locked, display);
 free_gem:
-	mutex_lock(&display->drm_dev->struct_mutex);
-	msm_gem_free_object(display->tx_cmd_buf);
-	mutex_unlock(&display->drm_dev->struct_mutex);
+	drm_gem_object_put(display->tx_cmd_buf);
+	display->tx_cmd_buf = NULL;
+	display->vaddr = NULL;
 error:
 	return rc;
+}
+
+/* DSI controllers borrow this single display allocation. */
+static void dsi_host_free_cmd_tx_buffer(struct dsi_display *display)
+{
+	if (!display->tx_cmd_buf)
+		return;
+	if (display->aspace)
+		msm_gem_address_space_unregister_cb(display->aspace,
+						  dsi_display_aspace_cb_locked, display);
+	if (display->vaddr)
+		msm_gem_put_vaddr(display->tx_cmd_buf);
+	msm_gem_put_iova(display->tx_cmd_buf, display->aspace);
+	drm_gem_object_put(display->tx_cmd_buf);
+	display->tx_cmd_buf = NULL;
+	display->vaddr = NULL;
+	display->cmd_buffer_iova = 0;
 }
 
 static bool dsi_display_validate_reg_read(struct dsi_panel *panel)
@@ -685,7 +706,7 @@ static void dsi_display_parse_demura_data(struct dsi_display *display)
 		DSI_DEBUG("Dummy panel ID node present for this display\n");
 		display->panel_id = ~0x0;
 	} else {
-		DSI_DEBUG("panel id found: %lx\n", display->panel_id);
+		DSI_DEBUG("panel id found: %llx\n", display->panel_id);
 	}
 }
 
@@ -1019,7 +1040,7 @@ static int dsi_display_status_check_te(struct dsi_display *display,
 	return rc;
 }
 
-void dsi_display_toggle_error_interrupt_status(struct dsi_display * display, bool enable)
+static void dsi_display_toggle_error_interrupt_status(struct dsi_display * display, bool enable)
 {
 	int i = 0;
 	struct dsi_display_ctrl *ctrl;
@@ -2440,7 +2461,7 @@ static int dsi_display_debugfs_init(struct dsi_display *display)
 	char secondary_panel_str[] = "_secondary";
 	int i;
 
-	strlcpy(panel_name, display->name, SEC_PANEL_NAME_MAX_LEN);
+	strscpy(panel_name, display->name, SEC_PANEL_NAME_MAX_LEN);
 	if (strcmp(display->display_type, "secondary") == 0)
 		strlcat(panel_name, secondary_panel_str, SEC_PANEL_NAME_MAX_LEN);
 
@@ -3102,7 +3123,7 @@ static int dsi_display_parse_boot_display_selection(void)
 	int i, j;
 
 	for (i = 0; i < MAX_DSI_ACTIVE_DISPLAY; i++) {
-		strlcpy(disp_buf, boot_displays[i].boot_param,
+		strscpy(disp_buf, boot_displays[i].boot_param,
 			MAX_CMDLINE_PARAM_LEN);
 
 		pos = strnstr(disp_buf, ":", MAX_CMDLINE_PARAM_LEN);
@@ -3276,7 +3297,7 @@ static int dsi_display_phy_pll_disable(struct dsi_display *display)
 	return dsi_phy_pll_toggle(m_ctrl->phy, false);
 }
 
-int dsi_display_phy_pll_toggle(void *priv, bool prepare)
+static int dsi_display_phy_pll_toggle(void *priv, bool prepare)
 {
 	struct dsi_display *display = priv;
 
@@ -3294,7 +3315,7 @@ int dsi_display_phy_pll_toggle(void *priv, bool prepare)
 		return dsi_display_phy_pll_disable(display);
 }
 
-int dsi_display_phy_configure(void *priv, bool commit)
+static int dsi_display_phy_configure(void *priv, bool commit)
 {
 	int rc = 0;
 	struct dsi_display *display = priv;
@@ -3982,6 +4003,9 @@ static int dsi_display_mipi_host_deinit(struct dsi_display *display)
 	struct mipi_dsi_host *host = &display->host;
 
 	mipi_dsi_host_unregister(host);
+	if (display->post_cmd_tx_workq)
+		flush_workqueue(display->post_cmd_tx_workq);
+	dsi_host_free_cmd_tx_buffer(display);
 
 	host->dev = NULL;
 	host->ops = NULL;
@@ -4939,7 +4963,7 @@ static bool dsi_display_is_seamless_dfps_possible(
 	return true;
 }
 
-void dsi_display_update_byte_intf_div(struct dsi_display *display)
+static void dsi_display_update_byte_intf_div(struct dsi_display *display)
 {
 	struct dsi_host_common_cfg *config;
 	struct dsi_display_ctrl *m_ctrl;
@@ -6939,21 +6963,21 @@ end:
 	return rc;
 }
 
-int dsi_display_dev_remove(struct platform_device *pdev)
+void dsi_display_dev_remove(struct platform_device *pdev)
 {
-	int rc = 0, i = 0;
+	int i;
 	struct dsi_display *display;
 	struct dsi_display_ctrl *ctrl;
 
 	if (!pdev) {
 		DSI_ERR("Invalid device\n");
-		return -EINVAL;
+		return;
 	}
 
 	display = platform_get_drvdata(pdev);
 	if (!display || !display->panel_node) {
 		DSI_ERR("invalid display\n");
-		return -EINVAL;
+		return;
 	}
 
 	/* decrement ref count */
@@ -6975,7 +6999,6 @@ int dsi_display_dev_remove(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, NULL);
 	devm_kfree(&pdev->dev, display);
-	return rc;
 }
 
 int dsi_display_get_num_of_displays(void)
@@ -7458,7 +7481,7 @@ int dsi_display_drm_ext_bridge_init(struct dsi_display *display,
 		struct drm_encoder *encoder, struct drm_connector *connector)
 {
 	struct drm_device *drm;
-	struct drm_bridge *bridge;
+	struct drm_bridge *bridge __free(drm_bridge_put) = NULL;
 	struct drm_bridge *ext_bridge;
 	struct drm_connector *ext_conn;
 	struct sde_connector *sde_conn;
@@ -7706,7 +7729,7 @@ int dsi_display_get_mode_count(struct dsi_display *display,
 	return 0;
 }
 
-void dsi_display_adjust_mode_timing(struct dsi_display *display,
+static void dsi_display_adjust_mode_timing(struct dsi_display *display,
 			struct dsi_display_mode *dsi_mode,
 			int lanes, int bpp)
 {
@@ -7934,7 +7957,7 @@ void dsi_display_put_mode(struct dsi_display *display,
 	dsi_panel_put_mode(mode);
 }
 
-int dsi_display_get_modes_helper(struct dsi_display *display,
+static int dsi_display_get_modes_helper(struct dsi_display *display,
 	struct dsi_display_ctrl *ctrl, u32 timing_mode_count,
 	struct dsi_dfps_capabilities dfps_caps, struct dsi_qsync_capabilities *qsync_caps,
 	struct dsi_dyn_clk_caps *dyn_clk_caps)
@@ -9690,6 +9713,8 @@ int dsi_display_enable(struct dsi_display *display)
 	 * resource/trusted vm and hence we return early
 	 */
 	if (is_skip_op_required(display)) {
+		bool splash_dms = display->is_cont_splash_enabled &&
+			(display->panel->cur_mode->dsi_mode_flags & DSI_MODE_FLAG_DMS);
 
 		dsi_display_config_ctrl_for_cont_splash(display);
 
@@ -9703,10 +9728,26 @@ int dsi_display_enable(struct dsi_display *display)
 		dsi_display_enable_status(display, 1);
 		display->panel->panel_initialized = true;
 		display->panel->panel_send_cmd = true;
-		DSI_DEBUG("cont splash enabled, display enable not required\n");
-		dsi_display_panel_id_notification(display);
+		if (!splash_dms) {
+			DSI_DEBUG("cont splash enabled, display enable not required\n");
+			dsi_display_panel_id_notification(display);
 
-		return 0;
+			return 0;
+		}
+
+		/*
+		 * Continuous splash handoff requested a DMS resolution/timing
+		 * switch from the bootloader mode. Now that splash resources
+		 * are released, update controller timing and resync FIFO, then
+		 * fall through to send DSC PPS and panel switch commands.
+		 */
+		mutex_lock(&display->display_lock);
+		rc = dsi_display_ctrl_update(display);
+		if (rc)
+			DSI_ERR("[%s] cont_splash DMS ctrl update failed, rc=%d\n",
+				display->name, rc);
+		dsi_display_toggle_resync_fifo(display);
+		mutex_unlock(&display->display_lock);
 	}
 
 	mutex_lock(&display->display_lock);
@@ -9889,7 +9930,7 @@ static void dsi_display_handle_poms_te(struct work_struct *work)
 	}
 
 	dsi = &panel->mipi_device;
-	rc = mipi_dsi_dcs_set_tear_off(dsi);
+	rc = mipi_dsi_dcs_write(dsi, MIPI_DCS_SET_TEAR_OFF, NULL, 0);
 
 error:
 	mutex_unlock(&panel->panel_lock);
@@ -10007,7 +10048,7 @@ int dsi_display_update_dyn_bit_clk(struct dsi_display *display,
 		DSI_DEBUG("dynamic bit clock rate cleared\n");
 		return 0;
 	} else if (display->dyn_bit_clk < mode->priv_info->min_dsi_clk_hz) {
-		DSI_ERR("dynamic bit clock rate %llu smaller than minimum value:%llu\n",
+		DSI_ERR("dynamic bit clock rate %u smaller than minimum value:%llu\n",
 				display->dyn_bit_clk, mode->priv_info->min_dsi_clk_hz);
 		return -EINVAL;
 	}

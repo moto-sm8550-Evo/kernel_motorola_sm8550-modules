@@ -1114,9 +1114,7 @@ int cam_fd_hw_reserve(void *hw_priv, void *hw_reserve_args, uint32_t arg_size)
 		return -EINVAL;
 	}
 
-	cdm_cmd = kzalloc(((sizeof(struct cam_cdm_bl_request)) +
-			((CAM_FD_MAX_HW_ENTRIES - 1) *
-			sizeof(struct cam_cdm_bl_cmd))), GFP_KERNEL);
+	cdm_cmd = kzalloc(struct_size(cdm_cmd, cmd, CAM_FD_MAX_HW_ENTRIES), GFP_KERNEL);
 	if (!cdm_cmd)
 		return -ENOMEM;
 
@@ -1128,7 +1126,7 @@ int cam_fd_hw_reserve(void *hw_priv, void *hw_reserve_args, uint32_t arg_size)
 	}
 
 	memset(&cdm_acquire, 0, sizeof(cdm_acquire));
-	strlcpy(cdm_acquire.identifier, "fd", sizeof("fd"));
+	strscpy(cdm_acquire.identifier, "fd", sizeof("fd"));
 	cdm_acquire.cell_index = fd_hw->soc_info.index;
 	cdm_acquire.handle = 0;
 	cdm_acquire.userdata = ctx_hw_private;

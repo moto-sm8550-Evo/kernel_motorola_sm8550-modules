@@ -1,0 +1,4 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/usb/gadget/function -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += usb_f_gsi.o
+usb_f_gsi-y := f_gsi.o rndis.o
+ccflags-y += -include $(src)/../soc_config.h

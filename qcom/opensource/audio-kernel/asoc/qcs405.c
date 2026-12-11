@@ -16,6 +16,7 @@
 #include <linux/regulator/consumer.h>
 #include <sound/core.h>
 #include <sound/soc.h>
+#include "soc_multi_compat.h"
 #include <sound/soc-dapm.h>
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>

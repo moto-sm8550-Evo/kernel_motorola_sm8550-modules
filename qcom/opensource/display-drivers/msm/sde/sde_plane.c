@@ -19,6 +19,10 @@
 
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
 
+#include <linux/vmalloc.h>
+#include <drm/drm_framebuffer.h>
+#include <drm/drm_gem_atomic_helper.h>
+#include <drm/drm_blend.h>
 #include <linux/debugfs.h>
 #include <linux/dma-buf.h>
 #include <drm/sde_drm.h>
@@ -395,7 +399,7 @@ void sde_plane_set_revalidate(struct drm_plane *plane, bool enable)
 	psde->revalidate = enable;
 }
 
-int sde_plane_danger_signal_ctrl(struct drm_plane *plane, bool enable)
+static int sde_plane_danger_signal_ctrl(struct drm_plane *plane, bool enable)
 {
 	struct sde_plane *psde;
 	int rc;
@@ -735,13 +739,13 @@ static int _sde_plane_get_aspace(
 	switch (mode) {
 	case SDE_DRM_FB_NON_SEC:
 		*aspace = kms->aspace[MSM_SMMU_DOMAIN_UNSECURE];
-		if (!aspace)
-			return -EINVAL;
+		if (!*aspace)
+			return -ENODEV;
 		break;
 	case SDE_DRM_FB_SEC:
 		*aspace = kms->aspace[MSM_SMMU_DOMAIN_SECURE];
-		if (!aspace)
-			return -EINVAL;
+		if (!*aspace)
+			return -ENODEV;
 		break;
 	case SDE_DRM_FB_NON_SEC_DIR_TRANS:
 	case SDE_DRM_FB_SEC_DIR_TRANS:
@@ -1627,7 +1631,7 @@ static int sde_plane_rot_atomic_check(struct drm_plane *plane,
 			!psde->pipe_sblk->in_rot_format_list ||
 			!(psde->features & BIT(SDE_SSPP_TRUE_INLINE_ROT))) {
 			SDE_ERROR_PLANE(psde,
-			    "wrong config rt:%d/%d nrt:%d fmt:%d h:%d 0x%x\n",
+			    "wrong config rt:%d/%d nrt:%d fmt:%d h:%d 0x%llx\n",
 				!psde->pipe_sblk->in_rot_maxdwnscale_rt_num,
 				!psde->pipe_sblk->in_rot_maxdwnscale_rt_denom,
 				!psde->pipe_sblk->in_rot_maxdwnscale_nrt,
@@ -2000,6 +2004,10 @@ static int sde_plane_prepare_fb(struct drm_plane *plane,
 	if (!fb)
 		return 0;
 
+	ret = drm_gem_plane_helper_prepare_fb(plane, new_state);
+	if (ret)
+		return ret;
+
 	SDE_DEBUG_PLANE(psde, "FB[%u]\n", fb->base.id);
 
 	ret = _sde_plane_get_aspace(psde, pstate, &aspace);
@@ -2027,7 +2035,7 @@ static int sde_plane_prepare_fb(struct drm_plane *plane,
 		return 0;
 	}
 
-	if (pstate->aspace && fb) {
+	if (fb) {
 		ret = msm_framebuffer_prepare(fb,
 				pstate->aspace);
 		if (ret) {
@@ -2043,6 +2051,7 @@ static int sde_plane_prepare_fb(struct drm_plane *plane,
 			fb, &layout);
 	if (ret) {
 		SDE_ERROR_PLANE(psde, "failed to get format layout, %d\n", ret);
+		msm_framebuffer_cleanup(fb, pstate->aspace);
 		return ret;
 	}
 
@@ -2062,7 +2071,8 @@ static void sde_plane_cleanup_fb(struct drm_plane *plane,
 
 	SDE_DEBUG_PLANE(psde, "FB[%u]\n", old_state->fb->base.id);
 
-	msm_framebuffer_cleanup(old_state->fb, old_pstate->aspace);
+	if (!old_pstate->defer_prepare_fb)
+		msm_framebuffer_cleanup(old_state->fb, old_pstate->aspace);
 
 }
 
@@ -2072,7 +2082,6 @@ static int _sde_plane_validate_fb(struct sde_plane *psde,
 	struct sde_plane_state *pstate;
 	struct sde_kms *sde_kms;
 	struct drm_framebuffer *fb;
-	int fb_ns = 0, fb_sec = 0, fb_sec_dir = 0;
 	int mode, num_planes;
 	int i, ret;
 
@@ -2097,9 +2106,13 @@ static int _sde_plane_validate_fb(struct sde_plane *psde,
 		return 0;
 
 	for (i = 0; i < num_planes; i++) {
+		int fb_ns = 0, fb_sec = 0, fb_sec_dir = 0;
+
 		ret = msm_fb_obj_get_attrs(fb->obj[i], &fb_ns, &fb_sec,
 				&fb_sec_dir);
-		if (ret != 0 || ((fb_ns && (mode != SDE_DRM_FB_NON_SEC)) ||
+		if (ret || !(fb_ns || fb_sec || fb_sec_dir) ||
+		    ((fb_ns && mode != SDE_DRM_FB_NON_SEC &&
+		      !(mode == SDE_DRM_FB_NON_SEC_DIR_TRANS && !fb->obj[i]->import_attach)) ||
 			(fb_sec && (mode != SDE_DRM_FB_SEC)) ||
 			(fb_sec_dir && (mode != SDE_DRM_FB_SEC_DIR_TRANS)))) {
 			SDE_ERROR_PLANE(psde,
@@ -2108,7 +2121,7 @@ static int _sde_plane_validate_fb(struct sde_plane *psde,
 			SDE_EVT32(psde->base.base.id, fb->base.id,
 				fb_ns, fb_sec, fb_sec_dir, ret,
 				SDE_EVTLOG_ERROR);
-			return ret;
+			return ret ?: -EACCES;
 		}
 	}
 
@@ -2409,12 +2422,12 @@ static int _sde_atomic_check_pre_downscale(struct sde_plane *psde,
 
 	if (pd_x && !_sde_plane_has_pre_downscale(psde)) {
 		SDE_ERROR_PLANE(psde,
-			"hw does not support pre-downscale X: 0x%x\n",
+			"hw does not support pre-downscale X: 0x%llx\n",
 			psde->features);
 		ret = -EINVAL;
 	} else if (pd_y && !(psde->features & BIT(SDE_SSPP_PREDOWNSCALE_Y))) {
 		SDE_ERROR_PLANE(psde,
-			"hw does not support pre-downscale Y: 0x%x\n",
+			"hw does not support pre-downscale Y: 0x%llx\n",
 			psde->features);
 		ret = -EINVAL;
 	} else if (!min_ratio_numer || !min_ratio_denom) {
@@ -4912,7 +4925,35 @@ static void sde_plane_early_unregister(struct drm_plane *plane)
 	_sde_plane_destroy_debugfs(plane);
 }
 
+static bool sde_plane_format_mod_supported(struct drm_plane *plane,
+		u32 format, u64 modifier)
+{
+	struct sde_plane *psde = to_sde_plane(plane);
+	const struct sde_format_extended *entry = psde->is_virtual ?
+		psde->pipe_sblk->virt_format_list : psde->pipe_sblk->format_list;
+
+	for (; entry->fourcc_format; entry++)
+		if (entry->fourcc_format == format && entry->modifier == modifier)
+			return true;
+
+	return false;
+}
+
+/* The per-pipe catalog filters the combinations exposed in IN_FORMATS. */
+static const u64 sde_plane_modifiers[] = {
+	DRM_FORMAT_MOD_LINEAR,
+	DRM_FORMAT_MOD_QCOM_COMPRESSED,
+	DRM_FORMAT_MOD_QCOM_ALPHA_SWAP,
+	DRM_FORMAT_MOD_QCOM_DX,
+	DRM_FORMAT_MOD_QCOM_DX | DRM_FORMAT_MOD_QCOM_TIGHT,
+	DRM_FORMAT_MOD_QCOM_DX | DRM_FORMAT_MOD_QCOM_COMPRESSED,
+	DRM_FORMAT_MOD_QCOM_DX | DRM_FORMAT_MOD_QCOM_TIGHT |
+		DRM_FORMAT_MOD_QCOM_COMPRESSED,
+	DRM_FORMAT_MOD_INVALID,
+};
+
 static const struct drm_plane_funcs sde_plane_funcs = {
+		.format_mod_supported = sde_plane_format_mod_supported,
 		.update_plane = drm_atomic_helper_update_plane,
 		.disable_plane = drm_atomic_helper_disable_plane,
 		.destroy = sde_plane_destroy,
@@ -5049,7 +5090,7 @@ struct drm_plane *sde_plane_init(struct drm_device *dev,
 		type = DRM_PLANE_TYPE_OVERLAY;
 	ret = drm_universal_plane_init(dev, plane, 0xff, &sde_plane_funcs,
 				psde->formats, psde->nformats,
-				NULL, type, NULL);
+				sde_plane_modifiers, type, NULL);
 	if (ret)
 		goto clean_sspp;
 

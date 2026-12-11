@@ -19,7 +19,6 @@
 #define __MSM_MMU_H__
 
 #include <linux/iommu.h>
-#include <linux/qcom-iommu-util.h>
 #include <linux/dma-mapping.h>
 #include <linux/dma-map-ops.h>
 
@@ -35,7 +34,7 @@ enum msm_mmu_domain_type {
 
 struct msm_mmu_funcs {
 	int (*attach)(struct msm_mmu *mmu, const char * const *names, int cnt);
-	void (*detach)(struct msm_mmu *mmu, const char * const *names, int cnt);
+	int (*detach)(struct msm_mmu *mmu, const char * const *names, int cnt);
 	int (*map)(struct msm_mmu *mmu, uint64_t iova, struct sg_table *sgt,
 			unsigned int len, int prot);
 	int (*unmap)(struct msm_mmu *mmu, uint64_t iova, struct sg_table *sgt,
@@ -79,6 +78,9 @@ static inline void msm_mmu_init(struct msm_mmu *mmu, struct device *dev,
 
 struct msm_mmu *msm_smmu_new(struct device *dev,
 	enum msm_mmu_domain_type domain);
+
+struct component_match;
+void msm_smmu_add_components(struct device *dev, struct component_match **match);
 
 /* SDE smmu driver initialize and cleanup functions */
 int __init msm_smmu_driver_init(void);

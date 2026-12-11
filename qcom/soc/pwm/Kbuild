@@ -1,0 +1,3 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/pwm -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += pwm-qti-lpg.o
+ccflags-y += -include $(src)/../soc_config.h

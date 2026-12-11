@@ -1,0 +1,3 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/uio -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += msm_sharedmem.o
+ccflags-y += -include $(src)/../soc_config.h

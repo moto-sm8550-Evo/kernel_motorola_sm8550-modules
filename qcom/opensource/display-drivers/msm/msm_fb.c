@@ -18,6 +18,7 @@
  */
 
 #include <drm/drm_crtc.h>
+#include <drm/drm_framebuffer.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_damage_helper.h>
 #include <drm/drm_gem_framebuffer_helper.h>
@@ -66,8 +67,11 @@ int msm_framebuffer_prepare(struct drm_framebuffer *fb,
 	for (i = 0; i < n; i++) {
 		ret = msm_gem_get_iova(fb->obj[i], aspace, &iova);
 		DBG("FB[%u]: iova[%d]: %08llx (%d)", fb->base.id, i, iova, ret);
-		if (ret)
+		if (ret) {
+			while (i--)
+				msm_gem_put_iova(fb->obj[i], aspace);
 			return ret;
+		}
 	}
 
 	return 0;
@@ -103,30 +107,18 @@ uint32_t msm_framebuffer_iova(struct drm_framebuffer *fb,
 	if (!fb->obj[plane])
 		return 0;
 
-	return msm_gem_iova(fb->obj[plane], aspace) + fb->offsets[plane];
+	{
+		u64 addr = msm_gem_iova(fb->obj[plane], aspace);
+
+		return addr && addr + fb->offsets[plane] <= U32_MAX ?
+			addr + fb->offsets[plane] : 0;
+	}
 }
 
 uint32_t msm_framebuffer_phys(struct drm_framebuffer *fb,
 		int plane)
 {
-	struct msm_framebuffer *msm_fb;
-	dma_addr_t phys_addr;
-
-	if (!fb) {
-		DRM_ERROR("from:%pS null fb\n", __builtin_return_address(0));
-		return -EINVAL;
-	}
-
-	msm_fb = to_msm_framebuffer(fb);
-
-	if (!msm_fb->base.obj[plane])
-		return 0;
-
-	phys_addr = msm_gem_get_dma_addr(msm_fb->base.obj[plane]);
-	if (!phys_addr)
-		return 0;
-
-	return phys_addr + fb->offsets[plane];
+	return msm_framebuffer_iova(fb, NULL, plane);
 }
 
 struct drm_gem_object *msm_framebuffer_bo(struct drm_framebuffer *fb, int plane)
@@ -145,13 +137,15 @@ const struct msm_format *msm_framebuffer_format(struct drm_framebuffer *fb)
 }
 
 struct drm_framebuffer *msm_framebuffer_create(struct drm_device *dev,
-		struct drm_file *file, const struct drm_mode_fb_cmd2 *mode_cmd)
+		struct drm_file *file, const struct drm_format_info *info,
+		const struct drm_mode_fb_cmd2 *mode_cmd)
 {
-	const struct drm_format_info *info = drm_get_format_info(dev,
-								mode_cmd);
 	struct drm_gem_object *bos[4] = {0};
 	struct drm_framebuffer *fb;
 	int ret, i, n = info->num_planes;
+
+	if (n > ARRAY_SIZE(bos))
+		return ERR_PTR(-EINVAL);
 
 	for (i = 0; i < n; i++) {
 		bos[i] = drm_gem_object_lookup(file, mode_cmd->handles[i]);
@@ -161,7 +155,7 @@ struct drm_framebuffer *msm_framebuffer_create(struct drm_device *dev,
 		}
 	}
 
-	fb = msm_framebuffer_init(dev, mode_cmd, bos);
+	fb = msm_framebuffer_init(dev, info, mode_cmd, bos);
 	if (IS_ERR(fb)) {
 		ret = PTR_ERR(fb);
 		goto out_unref;
@@ -176,11 +170,10 @@ out_unref:
 }
 
 struct drm_framebuffer *msm_framebuffer_init(struct drm_device *dev,
+		const struct drm_format_info *info,
 		const struct drm_mode_fb_cmd2 *mode_cmd,
 		struct drm_gem_object **bos)
 {
-	const struct drm_format_info *info = drm_get_format_info(dev,
-								mode_cmd);
 	struct msm_drm_private *priv = dev->dev_private;
 	struct msm_kms *kms = priv->kms;
 	struct msm_framebuffer *msm_fb = NULL;
@@ -240,24 +233,12 @@ struct drm_framebuffer *msm_framebuffer_init(struct drm_device *dev,
 				goto fail;
 		}
 	} else {
-		const struct drm_format_info *info;
-
-		info = drm_format_info(mode_cmd->pixel_format);
-		if (!info || num_planes > ARRAY_SIZE(info->cpp)) {
-			ret = -EINVAL;
-			goto fail;
-		}
-
 		for (i = 0; i < num_planes; i++) {
-			unsigned int width = mode_cmd->width / (i ?
-					info->hsub : 1);
-			unsigned int height = mode_cmd->height / (i ?
-					info->vsub : 1);
-			unsigned int min_size;
-
-			min_size = (height - 1) * mode_cmd->pitches[i]
-				+ width * info->cpp[i]
-				+ mode_cmd->offsets[i];
+			unsigned int width = drm_format_info_plane_width(info, mode_cmd->width, i);
+			unsigned int height = drm_format_info_plane_height(info, mode_cmd->height, i);
+			u64 min_size = (u64)(height - 1) * mode_cmd->pitches[i] +
+					((uint64_t)(width / (i ? info->hsub : 1)) * info->cpp[i]) +
+					mode_cmd->offsets[i];
 
 			if (!bos[i] || bos[i]->size < min_size) {
 				ret = -EINVAL;
@@ -269,7 +250,7 @@ struct drm_framebuffer *msm_framebuffer_init(struct drm_device *dev,
 	for (i = 0; i < num_planes; i++)
 		msm_fb->base.obj[i] = bos[i];
 
-	drm_helper_mode_fill_fb_struct(dev, fb, mode_cmd);
+	drm_helper_mode_fill_fb_struct(dev, fb, info, mode_cmd);
 
 	ret = drm_framebuffer_init(dev, fb, &msm_framebuffer_funcs);
 	if (ret) {
@@ -328,8 +309,10 @@ int msm_fb_obj_get_attrs(struct drm_gem_object *obj,
 	int nelems = 0;
 	int i, ret = 0;
 
-	if (!(msm_obj->flags & MSM_BO_EXTBUF))
+	if (!(msm_obj->flags & MSM_BO_EXTBUF)) {
+		*fb_ns = 1;
 		return 0;
+	}
 
 	if (!obj->import_attach) {
 		DRM_DEBUG("NULL attachment in drm gem object flags:0x%x\n",
@@ -355,10 +338,12 @@ int msm_fb_obj_get_attrs(struct drm_gem_object *obj,
 		*fb_ns = 1;
 	else {
 		for (i = 0; i < nelems; i++) {
+			if (!(perms_list[i] & PERM_READ))
+				continue;
 			if (vmid_list[i] == VMID_CP_PIXEL)
 				*fb_sec = 1;
-			else if (vmid_list[i] & (VMID_CP_SEC_DISPLAY |
-					VMID_CP_CAMERA_PREVIEW))
+			else if (vmid_list[i] == VMID_CP_SEC_DISPLAY ||
+				 vmid_list[i] == VMID_CP_CAMERA_PREVIEW)
 				*fb_sec_dir = 1;
 		}
 	}

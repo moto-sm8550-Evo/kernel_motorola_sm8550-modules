@@ -3,8 +3,8 @@
  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
  */
 
+#include <linux/qcom-iommu-util.h>
 #include <linux/iommu.h>
-#include <linux/dma-iommu.h>
 #include <linux/of.h>
 #include <linux/sort.h>
 
@@ -515,7 +515,7 @@ static int msm_vidc_load_regulator_table(struct msm_vidc_core *core)
 			d_vpr_e("Failed to alloc memory for regulator name\n");
 			goto err_reg_name_alloc;
 		}
-		strlcpy(rinfo->name, domains_property->name,
+		strscpy(rinfo->name, domains_property->name,
 			(supply - domains_property->name) + 1);
 
 		rinfo->has_hw_power_collapse = of_property_read_bool(
@@ -690,10 +690,6 @@ static int msm_vidc_read_resources_from_dt(struct platform_device *pdev)
 	d_vpr_h("%s: register base %pa, size %#x\n",
 		__func__, &dt->register_base, dt->register_size);
 
-	kres = platform_get_resource(pdev, IORESOURCE_IRQ, 0);
-	dt->irq = kres ? kres->start : -1;
-	d_vpr_h("%s: irq %d\n", __func__, dt->irq);
-
 	rc = msm_vidc_load_fw_name(core);
 	if (rc)
 		d_vpr_e("%s: failed to load fw name, rc %d, using default fw\n",
@@ -773,13 +769,18 @@ static int msm_vidc_setup_context_bank(struct msm_vidc_core *core,
 		struct context_bank_info *cb, struct device *dev)
 {
 	int rc = 0;
-	struct bus_type *bus;
+	const struct bus_type *bus;
 
 	if (!core || !dev || !cb) {
 		d_vpr_e("%s: Invalid Input params\n", __func__);
 		return -EINVAL;
 	}
 	cb->dev = dev;
+
+	/* Keep generic DMA-IOMMU mappings within the firmware address window. */
+	if (cb->addr_range.size)
+		dev->bus_dma_limit = min_not_zero(dev->bus_dma_limit,
+			(u64)cb->addr_range.start + cb->addr_range.size - 1);
 
 	bus = cb->dev->bus;
 	if (IS_ERR_OR_NULL(bus)) {
@@ -799,7 +800,9 @@ static int msm_vidc_setup_context_bank(struct msm_vidc_core *core,
 	 * When memory is fragmented, below configuration increases the
 	 * possibility to get a mapping for buffer in the configured CB.
 	 */
-	iommu_dma_enable_best_fit_algo(cb->dev);
+	rc = 0;
+	if (rc)
+		goto remove_cb;
 
 	/*
 	 * configure device segment size and segment boundary to ensure
@@ -874,8 +877,10 @@ static int msm_vidc_populate_context_bank(struct device *dev,
 	list_add_tail(&cb->list, &core->dt->context_banks);
 	core_unlock(core, __func__);
 
-	iommu_set_fault_handler(cb->domain,
-		msm_vidc_smmu_fault_handler, (void *)core);
+	/* GKI DMA domains use the cookie for DMA-API IOVA allocation.
+	 * Keep the standard SMMU fault reporting for these context banks.
+	 */
+	dev_set_drvdata(dev, cb);
 
 	return 0;
 
@@ -904,6 +909,8 @@ int msm_vidc_read_context_bank_resources_from_dt(struct platform_device *pdev)
 		return -EINVAL;
 	}
 
+	if (READ_ONCE(core->stopping))
+		return -ENODEV;
 	rc = msm_vidc_populate_context_bank(&pdev->dev, core);
 	if (rc)
 		d_vpr_e("Failed to probe context bank\n");
@@ -911,6 +918,19 @@ int msm_vidc_read_context_bank_resources_from_dt(struct platform_device *pdev)
 		d_vpr_h("Successfully probed context bank\n");
 
 	return rc;
+}
+
+void msm_vidc_release_context_bank(struct platform_device *pdev)
+{
+	struct context_bank_info *cb = dev_get_drvdata(&pdev->dev);
+	struct msm_vidc_core *core = dev_get_drvdata(pdev->dev.parent);
+
+	if (!cb || !core)
+		return;
+	core_lock(core, __func__);
+	list_del_init(&cb->list);
+	core_unlock(core, __func__);
+	dev_set_drvdata(&pdev->dev, NULL);
 }
 
 void msm_vidc_deinit_dt(struct platform_device *pdev)

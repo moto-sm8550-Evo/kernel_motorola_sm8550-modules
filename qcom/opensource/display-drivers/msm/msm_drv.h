@@ -31,6 +31,7 @@
 #include <linux/slab.h>
 #include <linux/list.h>
 #include <linux/iommu.h>
+#include <linux/iosys-map.h>
 #include <linux/types.h>
 #include <linux/of_graph.h>
 #include <linux/of_device.h>
@@ -49,7 +50,7 @@
 #include <drm/sde_drm.h>
 #include <drm/drm_file.h>
 #include <drm/drm_gem.h>
-#include <drm/drm_dsc.h>
+#include <drm/display/drm_dsc.h>
 #include <drm/drm_bridge.h>
 
 #include "sde_power_handle.h"
@@ -1049,7 +1050,7 @@ struct msm_drm_private {
 	 * List of inactive GEM objects.  Every bo is either in the inactive_list
 	 * or gpu->active_list (for the gpu it is active on[1])
 	 *
-	 * These lists are protected by mm_lock.  If struct_mutex is involved, it
+	 * These lists are protected by mm_lock.  If object_lock is involved, it
 	 * should be aquired prior to mm_lock.  One should *not* hold mm_lock in
 	 * get_pages()/vmap()/etc paths, as they can trigger the shrinker.
 	 *
@@ -1058,11 +1059,14 @@ struct msm_drm_private {
 	 */
 	struct list_head inactive_list;
 	struct mutex mm_lock;
+	struct mutex object_lock;
+	bool has_iommu;
 
 	struct workqueue_struct *wq;
 
 	/* crtcs pending async atomic updates: */
 	uint32_t pending_crtcs;
+	bool mst_commit_pending;
 	uint32_t pending_planes;
 	wait_queue_head_t pending_crtcs_event;
 
@@ -1136,6 +1140,13 @@ struct msm_drm_private {
 	struct notifier_block msm_drv_notifier;
 };
 
+static inline struct mutex *msm_object_lock(struct drm_device *dev)
+{
+	struct msm_drm_private *priv = dev->dev_private;
+
+	return &priv->object_lock;
+}
+
 /* get struct msm_kms * from drm_device * */
 #define ddev_to_msm_kms(D) ((D) && (D)->dev_private ? \
 		((struct msm_drm_private *)((D)->dev_private))->kms : NULL)
@@ -1189,21 +1200,6 @@ msm_gem_smmu_address_space_create(struct drm_device *dev, struct msm_mmu *mmu,
 		const char *name);
 
 /**
- * msm_gem_add_obj_to_aspace_active_list: adds obj to active obj list in aspace
- */
-void msm_gem_add_obj_to_aspace_active_list(
-		struct msm_gem_address_space *aspace,
-		struct drm_gem_object *obj);
-
-/**
- * msm_gem_remove_obj_from_aspace_active_list: removes obj from  active obj
- * list in aspace
- */
-void msm_gem_remove_obj_from_aspace_active_list(
-		struct msm_gem_address_space *aspace,
-		struct drm_gem_object *obj);
-
-/**
  * msm_gem_smmu_address_space_get: returns the aspace pointer for the requested
  * domain
  */
@@ -1217,7 +1213,7 @@ void msm_unregister_mmu(struct drm_device *dev, struct msm_mmu *mmu);
  * msm_gem_aspace_domain_attach_detach: function to inform the attach/detach
  * of the domain for this aspace
  */
-void msm_gem_aspace_domain_attach_detach_update(
+int msm_gem_aspace_domain_attach_detach_update(
 		struct msm_gem_address_space *aspace,
 		bool is_detach);
 
@@ -1246,9 +1242,6 @@ void msm_gem_shrinker_init(struct drm_device *dev);
 void msm_gem_shrinker_cleanup(struct drm_device *dev);
 
 void msm_gem_sync(struct drm_gem_object *obj);
-int msm_gem_mmap_obj(struct drm_gem_object *obj,
-			struct vm_area_struct *vma);
-int msm_gem_mmap(struct file *filp, struct vm_area_struct *vma);
 uint64_t msm_gem_mmap_offset(struct drm_gem_object *obj);
 int msm_gem_get_iova(struct drm_gem_object *obj,
 		struct msm_gem_address_space *aspace, uint64_t *iova);
@@ -1260,21 +1253,19 @@ struct page **msm_gem_get_pages(struct drm_gem_object *obj);
 void msm_gem_put_pages(struct drm_gem_object *obj);
 void msm_gem_put_iova(struct drm_gem_object *obj,
 		struct msm_gem_address_space *aspace);
-dma_addr_t msm_gem_get_dma_addr(struct drm_gem_object *obj);
 int msm_gem_dumb_create(struct drm_file *file, struct drm_device *dev,
 		struct drm_mode_create_dumb *args);
 int msm_gem_dumb_map_offset(struct drm_file *file, struct drm_device *dev,
 		uint32_t handle, uint64_t *offset);
 struct sg_table *msm_gem_prime_get_sg_table(struct drm_gem_object *obj);
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
-int msm_gem_prime_vmap(struct drm_gem_object *obj, struct dma_buf_map *map);
-void msm_gem_prime_vunmap(struct drm_gem_object *obj, struct dma_buf_map *map);
+int msm_gem_prime_vmap(struct drm_gem_object *obj, struct iosys_map *map);
+void msm_gem_prime_vunmap(struct drm_gem_object *obj, struct iosys_map *map);
 #else
 void *msm_gem_prime_vmap(struct drm_gem_object *obj);
 void msm_gem_prime_vunmap(struct drm_gem_object *obj, void *vaddr);
 vm_fault_t msm_gem_fault(struct vm_fault *vmf);
 #endif
-int msm_gem_prime_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma);
 struct drm_gem_object *msm_gem_prime_import_sg_table(struct drm_device *dev,
 		struct dma_buf_attachment *attach, struct sg_table *sg);
 int msm_gem_prime_pin(struct drm_gem_object *obj);
@@ -1297,12 +1288,12 @@ struct drm_gem_object *msm_gem_import(struct drm_device *dev,
 __printf(2, 3)
 void msm_gem_object_set_name(struct drm_gem_object *bo, const char *fmt, ...);
 
-int msm_gem_delayed_import(struct drm_gem_object *obj);
 
 #define MSM_FB_CACHE_NONE	0x0
 #define MSM_FB_CACHE_WRITE_EN	0x1
 #define MSM_FB_CACHE_READ_EN	0x2
 
+int msm_ioctl_rmfb2(struct drm_device *dev, void *data, struct drm_file *file);
 int msm_framebuffer_prepare(struct drm_framebuffer *fb,
 		struct msm_gem_address_space *aspace);
 void msm_framebuffer_cleanup(struct drm_framebuffer *fb,
@@ -1313,10 +1304,12 @@ uint32_t msm_framebuffer_phys(struct drm_framebuffer *fb, int plane);
 struct drm_gem_object *msm_framebuffer_bo(struct drm_framebuffer *fb, int plane);
 const struct msm_format *msm_framebuffer_format(struct drm_framebuffer *fb);
 struct drm_framebuffer *msm_framebuffer_init(struct drm_device *dev,
+		const struct drm_format_info *info,
 		const struct drm_mode_fb_cmd2 *mode_cmd,
 		struct drm_gem_object **bos);
 struct drm_framebuffer *msm_framebuffer_create(struct drm_device *dev,
-		struct drm_file *file, const struct drm_mode_fb_cmd2 *mode_cmd);
+		struct drm_file *file, const struct drm_format_info *info,
+		const struct drm_mode_fb_cmd2 *mode_cmd);
 int msm_framebuffer_set_cache_hint(struct drm_framebuffer *fb,
 		u32 flags, u32 rd_type, u32 wr_type);
 int msm_framebuffer_get_cache_hint(struct drm_framebuffer *fb,

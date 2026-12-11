@@ -61,6 +61,13 @@
 #define HAL_REO_DESC_THRES_STATUS_TLV	\
 	WIFIREO_DESCRIPTOR_THRESHOLD_REACHED_STATUS_E
 #define HAL_REO_UPDATE_RX_QUEUE_STATUS_TLV WIFIREO_UPDATE_RX_REO_QUEUE_STATUS_E
+/* Trailing 1K queue stats TLV, signalled by the TO_FOLLOW bit of the
+ * standard REO queue stats status.
+ */
+#define HAL_REO_QUEUE_1K_STATS_STATUS_TLV	\
+	WIFIREO_GET_QUEUE_1K_STATS_STATUS_E
+/* Command id that never matches a posted REO command */
+#define HAL_REO_INVALID_CMD_NUM			0xffff
 
 #define HAL_SET_FIELD(block, field, value) \
 	((value << (block ## _ ## field ## _LSB)) &	\

@@ -1,0 +1,4 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/mailbox -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += msm_qmp.o
+obj-m += qcom-ipcc.o
+ccflags-y += -include $(src)/../soc_config.h

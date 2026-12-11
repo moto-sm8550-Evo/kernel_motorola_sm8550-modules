@@ -1,0 +1,3 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/input/misc -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += pm8941-pwrkey.o
+ccflags-y += -include $(src)/../soc_config.h

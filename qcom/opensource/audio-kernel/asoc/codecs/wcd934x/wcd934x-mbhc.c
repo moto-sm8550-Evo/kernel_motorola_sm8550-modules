@@ -16,6 +16,7 @@
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
+#include "soc_multi_compat.h"
 #include <sound/soc-dapm.h>
 #include "wcd934x.h"
 #include "wcd934x-mbhc.h"

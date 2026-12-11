@@ -605,6 +605,16 @@ static QDF_STATUS hal_reo_status_update_be(hal_soc_handle_t hal_soc_hdl,
 					hal_soc_hdl);
 		*num_ref = reo_status_ref->rx_queue_status.header.cmd_num;
 		break;
+	case HAL_REO_QUEUE_1K_STATS_STATUS_TLV:
+		/*
+		 * Trailing 1K queue stats TLV (TO_FOLLOW bit of the standard
+		 * REO queue stats status). No parser for the extra payload here:
+		 * acknowledge it with a command id that matches no posted
+		 * command so the status ring keeps draining instead of handing
+		 * every descriptor back as a failure.
+		 */
+		*num_ref = HAL_REO_INVALID_CMD_NUM;
+		break;
 	default:
 		QDF_TRACE(QDF_MODULE_ID_DP_REO, QDF_TRACE_LEVEL_WARN,
 			  "hal_soc %pK: no handler for TLV:%d",

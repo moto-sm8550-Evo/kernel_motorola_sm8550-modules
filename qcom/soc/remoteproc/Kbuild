@@ -1,0 +1,9 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/remoteproc -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += kalama_dsp_loader.o
+obj-m += qcom_common.o
+obj-m += qcom_pil_info.o
+obj-m += qcom_q6v5.o
+obj-m += qcom_q6v5_pas.o
+obj-m += qcom_spss.o
+obj-m += qcom_sysmon.o
+ccflags-y += -include $(src)/../soc_config.h

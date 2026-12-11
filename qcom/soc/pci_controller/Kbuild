@@ -1,0 +1,4 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/pci/controller -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += pci-msm-drv.o
+pci-msm-drv-y := pci-msm.o
+ccflags-y += -include $(src)/../soc_config.h

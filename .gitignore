@@ -1,0 +1,11 @@
+# Build outputs are never tracked.
+*.o
+*.o.d
+*.ko
+*.mod
+*.mod.c
+.*.cmd
+*.cmd
+.tmp_versions/
+Module.symvers
+modules.order

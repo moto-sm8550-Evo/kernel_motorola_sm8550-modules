@@ -14,6 +14,7 @@
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
+#include "soc_multi_compat.h"
 #include <sound/soc-dapm.h>
 #include "aqt1000.h"
 #include "aqt1000-api.h"

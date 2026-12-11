@@ -1,0 +1,3 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/pinctrl -Wno-unused-function
+obj-m += pinctrl-msm.o pinctrl-kalama.o pinctrl-spmi-gpio.o pinctrl-spmi-mpp.o
+ccflags-y += -include $(src)/../soc_config.h

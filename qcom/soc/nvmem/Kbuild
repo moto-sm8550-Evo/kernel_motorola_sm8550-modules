@@ -1,0 +1,6 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/nvmem -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += nvmem_qcom-spmi-sdam.o
+nvmem_qcom-spmi-sdam-y := qcom-spmi-sdam.o
+obj-m += nvmem_qfprom.o
+nvmem_qfprom-y := qfprom.o
+ccflags-y += -include $(src)/../soc_config.h

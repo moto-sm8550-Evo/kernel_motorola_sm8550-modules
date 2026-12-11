@@ -1,0 +1,3 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/edac -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += qcom_edac.o
+ccflags-y += -include $(src)/../soc_config.h

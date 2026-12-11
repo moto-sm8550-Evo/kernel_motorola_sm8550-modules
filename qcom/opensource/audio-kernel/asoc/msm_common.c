@@ -493,6 +493,22 @@ done:
 	return ret;
 }
 
+/*
+ * Workaround for official GKI 6.18.32 bug in sound/soc/soc-utils.c
+ * dummy_dma_open(): returns early on component->driver == &dummy_platform
+ * instead of !=, leaving runtime->hw zeroed so open() fails with -EINVAL
+ * on PCMs backed by snd-soc-dummy (including speaker/receiver MI2S).
+ */
+static const struct snd_pcm_hardware m2381_dummy_dma_hardware = {
+	.info			= SNDRV_PCM_INFO_INTERLEAVED |
+				  SNDRV_PCM_INFO_BLOCK_TRANSFER,
+	.buffer_bytes_max	= 128 * 1024,
+	.period_bytes_min	= 4096,
+	.period_bytes_max	= 4096 * 2,
+	.periods_min		= 2,
+	.periods_max		= 128,
+};
+
 int msm_common_snd_startup(struct snd_pcm_substream *substream)
 {
 	int ret = 0;
@@ -510,6 +526,11 @@ int msm_common_snd_startup(struct snd_pcm_substream *substream)
 		dev_err(rtd->card->dev, "%s: pdata is NULL\n", __func__);
 		return -EINVAL;
 	}
+
+	if (!rtd->dai_link->no_pcm && substream->runtime &&
+	    !substream->runtime->hw.buffer_bytes_max)
+		snd_soc_set_runtime_hwparams(substream,
+					     &m2381_dummy_dma_hardware);
 
 	if (index >= 0) {
 		mutex_lock(&pdata->lock[index]);
@@ -656,6 +677,9 @@ static void msm_audio_remove_qos_request(void)
 
 	if (msm_audio_req) {
 		for_each_cpu(cpu, cluster_cpu_mask) {
+			/* Only the first two CPUs receive requests; add may also fail. */
+			if (!dev_pm_qos_request_active(&msm_audio_req[cpu]))
+				continue;
 			ret = dev_pm_qos_remove_request(
 				    &msm_audio_req[cpu]);
 			if (ret < 0)
@@ -664,6 +688,7 @@ static void msm_audio_remove_qos_request(void)
 			pr_debug("%s remove cpu affinity of core %d.\n", __func__, cpu);
 		}
 		kfree(msm_audio_req);
+		msm_audio_req = NULL;
 	}
 }
 

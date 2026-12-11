@@ -1,0 +1,4 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/dma/qcom -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += bam_dma.o
+obj-m += gpi.o
+ccflags-y += -include $(src)/../soc_config.h

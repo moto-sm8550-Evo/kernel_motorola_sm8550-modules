@@ -1,0 +1,5 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/rpmsg -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += qcom_glink.o
+qcom_glink-y := qcom_glink_native.o qcom_glink_ssr.o
+obj-m += qcom_glink_smem.o
+ccflags-y += -include $(src)/../soc_config.h

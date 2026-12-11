@@ -4,6 +4,7 @@
  */
 /* Copyright (c) 2022. Qualcomm Innovation Center, Inc. All rights reserved. */
 
+#include "msm_vidc_lifetime.h"
 #include <media/v4l2_vidc_extensions.h>
 #include "msm_media_info.h"
 #include <linux/v4l2-common.h>
@@ -1538,7 +1539,7 @@ static int schedule_batch_work(struct msm_vidc_inst *inst)
 		return -EINVAL;
 	}
 	core = inst->core;
-	mod_delayed_work(core->batch_workq, &inst->decode_batch.work,
+	vidc_queue_delayed(core, core->batch_workq, &inst->decode_batch.work,
 		msecs_to_jiffies(core->capabilities[DECODE_BATCH_TIMEOUT].value));
 
 	return 0;
@@ -2085,7 +2086,7 @@ static int msm_vidc_unmap_excessive_mappings(struct msm_vidc_inst *inst)
 	list_for_each_entry_safe(map, temp, &inst->mappings.output.list, list) {
 		if (is_valid_removable_buffer(inst, map)) {
 			i_vpr_l(inst,
-				"%s: type %11s, device_addr %#x, refcount %d, region %d\n",
+				"%s: type %11s, device_addr %#llx, refcount %d, region %d\n",
 				__func__, buf_name(map->type), map->device_addr,
 				map->refcount, map->region);
 			rc = msm_vidc_put_delayed_unmap(inst, map);
@@ -2119,7 +2120,11 @@ int msm_vdec_qbuf(struct msm_vidc_inst *inst, struct vb2_buffer *vb2)
 	}
 
 	if (inst->adjust_priority) {
+		u32 priority = inst->capabilities->cap[PRIORITY].value +
+			inst->adjust_priority;
+
 		inst->adjust_priority = 0;
+		msm_vidc_update_cap_value(inst, PRIORITY, priority, __func__);
 		msm_vidc_set_session_priority(inst, PRIORITY);
 	}
 
@@ -2681,7 +2686,7 @@ int msm_vdec_enum_fmt(struct msm_vidc_inst *inst, struct v4l2_fmtdesc *f)
 		if (!f->pixelformat)
 			return -EINVAL;
 		f->flags = V4L2_FMT_FLAG_COMPRESSED;
-		strlcpy(f->description, "codec", sizeof(f->description));
+		strscpy(f->description, "codec", sizeof(f->description));
 	} else if (f->type == OUTPUT_MPLANE) {
 		u32 formats = inst->capabilities->cap[PIX_FMTS].step_or_mask;
 		u32 idx = 0;
@@ -2703,11 +2708,11 @@ int msm_vdec_enum_fmt(struct msm_vidc_inst *inst, struct v4l2_fmtdesc *f)
 				__func__);
 		if (!f->pixelformat)
 			return -EINVAL;
-		strlcpy(f->description, "colorformat", sizeof(f->description));
+		strscpy(f->description, "colorformat", sizeof(f->description));
 	} else if (f->type == INPUT_META_PLANE || f->type == OUTPUT_META_PLANE) {
 		if (!f->index) {
 			f->pixelformat = V4L2_META_FMT_VIDC;
-			strlcpy(f->description, "metadata", sizeof(f->description));
+			strscpy(f->description, "metadata", sizeof(f->description));
 		} else {
 			return -EINVAL;
 		}

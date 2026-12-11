@@ -1,0 +1,3 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/usb/typec/ucsi -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += ucsi_glink.o
+ccflags-y += -include $(src)/../soc_config.h

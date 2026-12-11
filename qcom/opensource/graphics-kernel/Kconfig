@@ -39,6 +39,13 @@ config QCOM_KGSL_FENCE_TRACE
 	  for debugging timeouts for fences between KGSL-contexts and
 	  sync-point blocks. If unsure, say 'N' here.
 
+config QCOM_KGSL_MEIZU_DIAGNOSTICS
+	bool "Meizu KGSL memory SysRq diagnostic"
+	depends on QCOM_KGSL && MAGIC_SYSRQ
+	help
+	  Register the M2391 SysRq-y GPU memory diagnostic using the public
+	  SysRq interface. This reports allocated GPU pages in KiB.
+
 config QCOM_ADRENO_DEFAULT_GOVERNOR
 	string "devfreq governor for the adreno core"
 	default "msm-adreno-tz"

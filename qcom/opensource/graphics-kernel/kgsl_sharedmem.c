@@ -4,6 +4,7 @@
  * Copyright (c) 2022-2024, Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <linux/vmalloc.h>
 #include <asm/cacheflush.h>
 #include <linux/of_platform.h>
 #include <linux/highmem.h>
@@ -668,7 +669,7 @@ static int kgsl_paged_map_kernel(struct kgsl_memdesc *memdesc)
 		}
 
 		memdesc->hostptr = vmap(memdesc->pages, memdesc->page_count,
-					VM_IOREMAP, page_prot);
+					VM_MAP, page_prot);
 		if (memdesc->hostptr)
 			KGSL_STATS_ADD(memdesc->size,
 				&kgsl_driver.stats.vmalloc,
@@ -723,7 +724,7 @@ static void _dma_cache_op(struct device *dev, struct page *page,
 int kgsl_cache_range_op(struct kgsl_memdesc *memdesc, uint64_t offset,
 		uint64_t size, unsigned int op)
 {
-	int i;
+	u64 first, end, i;
 
 	if (memdesc->flags & KGSL_MEMFLAGS_IOCOHERENT)
 		return 0;
@@ -739,28 +740,23 @@ int kgsl_cache_range_op(struct kgsl_memdesc *memdesc, uint64_t offset,
 	if (offset + size > memdesc->size)
 		return -ERANGE;
 
-	size += offset & PAGE_MASK;
-	offset &= ~PAGE_MASK;
+	first = offset >> PAGE_SHIFT;
+	end = ((offset + size - 1) >> PAGE_SHIFT) + 1;
 
-	/* If there is a sgt, use for_each_sg_page to walk it */
 	if (memdesc->sgt) {
 		struct sg_page_iter sg_iter;
 
-		for_each_sg_page(memdesc->sgt->sgl, &sg_iter,
-			PAGE_ALIGN(size) >> PAGE_SHIFT, offset >> PAGE_SHIFT)
+		i = first;
+		for_each_sgtable_page(memdesc->sgt, &sg_iter, first) {
 			_dma_cache_op(memdesc->dev, sg_page_iter_page(&sg_iter), op);
+			if (++i == end)
+				break;
+		}
 		return 0;
 	}
 
-	/* Otherwise just walk through the list of pages */
-	for (i = 0; i < memdesc->page_count; i++) {
-		u64 cur = (i << PAGE_SHIFT);
-
-		if ((cur < offset) || (cur >= (offset + size)))
-			continue;
-
+	for (i = first; i < min_t(u64, end, memdesc->page_count); i++)
 		_dma_cache_op(memdesc->dev, memdesc->pages[i], op);
-	}
 
 	return 0;
 }
@@ -940,7 +936,7 @@ void kgsl_get_memory_usage(char *name, size_t name_size, uint64_t memflags)
 	for (i = 0; memtype_attrs[i]; i++) {
 		memtype = container_of(memtype_attrs[i], struct kgsl_memtype, attr);
 		if (memtype->type == type) {
-			strlcpy(name, memtype->attr.name, name_size);
+			strscpy(name, memtype->attr.name, name_size);
 			return;
 		}
 	}
@@ -1102,7 +1098,7 @@ void kgsl_zero_page(struct page *p, unsigned int order,
 	int i;
 
 	for (i = 0; i < (1 << order); i++) {
-		struct page *page = nth_page(p, i);
+		struct page *page = pfn_to_page(page_to_pfn(p) + i);
 
 		clear_highpage(page);
 	}
@@ -1285,7 +1281,7 @@ static void kgsl_free_pages_from_sgt(struct kgsl_memdesc *memdesc)
 
 		while (j < (sg->length/PAGE_SIZE)) {
 			count = 1 << compound_order(p);
-			next = nth_page(p, count);
+			next = pfn_to_page(page_to_pfn(p) + count);
 			kgsl_free_page(p);
 
 			p = next;

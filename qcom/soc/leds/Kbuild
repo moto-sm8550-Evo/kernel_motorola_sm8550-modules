@@ -1,0 +1,4 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/leds -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += leds-qti-flash.o
+obj-m += leds-qti-tri-led.o
+ccflags-y += -include $(src)/../soc_config.h

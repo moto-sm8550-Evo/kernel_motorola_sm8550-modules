@@ -1,0 +1,16 @@
+ccflags-y := -I$(src) -I$(srctree)/drivers/thermal/qcom -Wno-unused-function -Wno-unused-variable -Wno-format
+obj-m += bcl_pmic5.o
+obj-m += bcl_soc.o
+obj-m += cpu_hotplug.o
+obj-m += ddr_cdev.o
+obj-m += qcom-spmi-temp-alarm.o
+obj-m += qcom_tsens.o
+qcom_tsens-y := tsens.o tsens-v2.o tsens-v1.o tsens-v0_1.o tsens-8960.o
+obj-m += qti_devfreq_cdev.o
+obj-m += qti_qmi_cdev.o
+qti_qmi_cdev-y := qmi_cooling.o thermal_mitigation_device_service_v01.o
+obj-m += qti_qmi_sensor_v2.o
+qti_qmi_sensor_v2-y := qmi_sensors_v2.o thermal_sensor_service_v02.o
+obj-m += qti_userspace_cdev.o
+obj-m += thermal_minidump.o
+ccflags-y += -include $(src)/../soc_config.h
