@@ -31,7 +31,7 @@
 #include <dsp/audio_prm.h>
 #include <soc/swr-common.h>
 #include <soc/soundwire.h>
-#include <linux/soc/qcom/socinfo.h>
+#include <soc/qcom/socinfo.h>
 #include "device_event.h"
 #include "asoc/msm-cdc-pinctrl.h"
 #include "asoc/wcd-mbhc-v2.h"
@@ -434,7 +434,7 @@ static int msm_wcn_init(struct snd_soc_pcm_runtime *rtd)
 {
 	unsigned int rx_ch[WCN_CDC_SLIM_RX_CH_MAX] = {157, 158};
 	unsigned int tx_ch[WCN_CDC_SLIM_TX_CH_MAX]  = {159, 160};
-	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
+	struct snd_soc_dai *codec_dai = asoc_rtd_to_codec(rtd, 0);
 	int ret = 0;
 
 	ret = snd_soc_dai_set_channel_map(codec_dai, ARRAY_SIZE(tx_ch),
@@ -1508,7 +1508,7 @@ static int msm_snd_card_late_probe_body(struct snd_soc_card *card)
 	if (!rtd) {
 		dev_err(card->dev,
 			"%s: snd_soc_get_pcm_runtime for %s failed!\n",
-			__func__, card->dai_link[0].name);
+			__func__, card->dai_link[0]);
 		return -EINVAL;
 	}
 
@@ -1667,7 +1667,7 @@ static struct snd_soc_card *populate_snd_card_dailinks(struct device *dev, int w
 		rc = of_property_read_u32(dev->of_node,
 					   "qcom,ext-disp-audio-rx", &val);
 		if (!rc && val) {
-			if (!qcom_socinfo_part_disabled(QCOM_SOCINFO_PART_DISPLAY)) {
+			if (!socinfo_get_part_info(PART_DISPLAY)) {
 				dev_dbg(dev, "%s(): ext disp audio supported\n",
 					__func__);
 				memcpy(msm_kalama_dai_links + total_links,
@@ -2062,7 +2062,7 @@ static int kalama_ssr_enable(struct device *dev, void *data)
 	if (!rtd_wcd) {
 		dev_dbg(dev,
 			"%s: snd_soc_get_pcm_runtime for %s failed!\n",
-			__func__, card->dai_link[0].name);
+			__func__, card->dai_link[0]);
 	}
 
 	if (pdata->wsa_max_devs > 0) {
@@ -2071,7 +2071,7 @@ static int kalama_ssr_enable(struct device *dev, void *data)
 		if (!rtd_wsa) {
 			dev_dbg(dev,
 			"%s: snd_soc_get_pcm_runtime for %s failed!\n",
-			__func__, card->dai_link[ARRAY_SIZE(msm_rx_tx_cdc_dma_be_dai_links)].name);
+			__func__, card->dai_link[ARRAY_SIZE(msm_rx_tx_cdc_dma_be_dai_links)]);
 		}
 	}
 	/* set UPD configuration */
@@ -2202,7 +2202,7 @@ static int msm_asoc_parse_soundcard_name(struct platform_device *pdev,
 		goto parse;
 	}
 	if (len <= 0 || len > sizeof(u32)) {
-		dev_dbg(&pdev->dev, "%s: nvmem cell length out of range: %zu\n",
+		dev_dbg(&pdev->dev, "%s: nvmem cell length out of range: %d\n",
 			__func__, len);
 		kfree(buf);
 		goto parse;
@@ -2385,7 +2385,7 @@ err:
 	return ret;
 }
 
-static void msm_asoc_machine_remove(struct platform_device *pdev)
+static int msm_asoc_machine_remove(struct platform_device *pdev)
 {
 	struct snd_soc_card *card = platform_get_drvdata(pdev);
 	struct msm_asoc_mach_data *pdata = NULL;
@@ -2409,6 +2409,7 @@ static void msm_asoc_machine_remove(struct platform_device *pdev)
 	of_node_put(pdata->dmic23_gpio_p);
 	of_node_put(pdata->dmic45_gpio_p);
 	of_node_put(pdata->dmic67_gpio_p);
+	return 0;
 }
 
 static struct platform_driver kalama_asoc_machine_driver = {
