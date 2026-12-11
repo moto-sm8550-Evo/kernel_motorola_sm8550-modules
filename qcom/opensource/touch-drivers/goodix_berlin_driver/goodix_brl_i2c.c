@@ -18,37 +18,22 @@
 #include <linux/module.h>
 #include <linux/i2c.h>
 #include <linux/version.h>
-#include <linux/completion.h>
-#include <linux/pm.h>
 
 #include "goodix_ts_core.h"
 
 #define TS_DRIVER_NAME				"gtx8_i2c"
 #define I2C_MAX_TRANSFER_SIZE		256
-#define GOODIX_BUS_RETRY_TIMES		5
+#define GOODIX_BUS_RETRY_TIMES		2
 #define GOODIX_REG_ADDR_SIZE		4
 
 static struct platform_device *goodix_pdev;
 struct goodix_bus_interface goodix_i2c_bus;
-static atomic_t goodix_i2c_pm_suspended = ATOMIC_INIT(0);
-static DECLARE_COMPLETION(goodix_i2c_pm_resume_done);
-
-static void goodix_i2c_wait_resume(struct device *dev)
-{
-	if (unlikely(atomic_read(&goodix_i2c_pm_suspended))) {
-		if (!wait_for_completion_timeout(&goodix_i2c_pm_resume_done,
-						 msecs_to_jiffies(500)))
-			ts_err("I2c wait PM resume timeout");
-	}
-}
 
 static int goodix_i2c_read(struct device *dev, unsigned int reg,
 			 unsigned char *data, unsigned int len)
 {
 	struct i2c_client *client = to_i2c_client(dev);
 	unsigned int transfer_length = 0;
-
-	goodix_i2c_wait_resume(dev);
 	unsigned int pos = 0, address = reg;
 	unsigned char get_buf[128], addr_buf[GOODIX_REG_ADDR_SIZE];
 	int retry, r = 0;
@@ -114,8 +99,6 @@ static int goodix_i2c_write(struct device *dev, unsigned int reg,
 {
 	struct i2c_client *client = to_i2c_client(dev);
 	unsigned int pos = 0, transfer_length = 0;
-
-	goodix_i2c_wait_resume(dev);
 	unsigned int address = reg;
 	unsigned char put_buf[128];
 	int retry, r = 0;
@@ -198,8 +181,6 @@ static int goodix_i2c_probe(struct i2c_client *client)
 
 	goodix_i2c_bus.ic_type = ret;
 	goodix_i2c_bus.bus_type = GOODIX_BUS_TYPE_I2C;
-	complete_all(&goodix_i2c_pm_resume_done);
-	atomic_set(&goodix_i2c_pm_suspended, 0);
 	goodix_i2c_bus.dev = &client->dev;
 	goodix_i2c_bus.read = goodix_i2c_read;
 	goodix_i2c_bus.write = goodix_i2c_write;
@@ -267,32 +248,12 @@ static const struct i2c_device_id i2c_id_table[] = {
 };
 MODULE_DEVICE_TABLE(i2c, i2c_id_table);
 
-static int goodix_i2c_pm_suspend(struct device *dev)
-{
-	reinit_completion(&goodix_i2c_pm_resume_done);
-	atomic_set(&goodix_i2c_pm_suspended, 1);
-	return 0;
-}
-
-static int goodix_i2c_pm_resume(struct device *dev)
-{
-	atomic_set(&goodix_i2c_pm_suspended, 0);
-	complete_all(&goodix_i2c_pm_resume_done);
-	return 0;
-}
-
-static const struct dev_pm_ops goodix_i2c_pm_ops = {
-	.suspend = goodix_i2c_pm_suspend,
-	.resume = goodix_i2c_pm_resume,
-};
-
 static struct i2c_driver goodix_i2c_driver = {
 	.driver = {
 		.name = TS_DRIVER_NAME,
 		.suppress_bind_attrs = true,
 		//.owner = THIS_MODULE,
 		.of_match_table = of_match_ptr(i2c_matchs),
-		.pm = &goodix_i2c_pm_ops,
 	},
 	.probe = goodix_i2c_probe,
 	.remove = goodix_i2c_remove,

@@ -10,7 +10,6 @@
 #include <linux/of.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
-#include <linux/pm_wakeup.h>
 #include <linux/unaligned.h>
 #include "goodix_ts_core.h"
 #include "goodix_meizu.h"
@@ -315,7 +314,6 @@ void goodix_meizu_lp_event(struct goodix_ts_core *cd,
 	mutex_lock(&mz->state_lock);
 	if (mz->stopping)
 		goto out;
-	pm_wakeup_event(cd->bus->dev, 2000);
 	switch (event->gesture_type) {
 	case 0x46:
 		/* .text 0x12e88: LP position/area is reported before the FOD key. */
@@ -589,7 +587,6 @@ int goodix_meizu_init(struct goodix_ts_core *cd)
 		goto fail;
 	}
 	mz->power_registered = true;
-	device_init_wakeup(cd->bus->dev, true);
 	return 0;
 fail:
 	/* An IRQ may have observed this pointer. Keep its memory until devres
@@ -609,7 +606,6 @@ void goodix_meizu_exit(struct goodix_ts_core *cd)
 {
 	if (!cd->meizu)
 		return;
-	device_init_wakeup(cd->bus->dev, false);
 	if (cd->meizu->power_registered)
 		unregister_mpower_notifier(&cd->meizu->power_notifier);
 	if (cd->meizu->linked)

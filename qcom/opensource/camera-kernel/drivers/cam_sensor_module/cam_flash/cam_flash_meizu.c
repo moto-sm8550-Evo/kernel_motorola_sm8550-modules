@@ -20,7 +20,7 @@ bool cam_flash_meizu_matches(struct cam_flash_ctrl *ctrl)
 		return false;
 	root = of_find_node_by_path("/");
 	if (root && !of_property_read_string(root, "meizu,chip-version", &version))
-		matches = !strncmp(version, "M2391", 5) || !strncmp(version, "M2381", 5);
+		matches = !strncmp(version, "M2391", 5);
 	of_node_put(root);
 	if (!matches)
 		return false;
