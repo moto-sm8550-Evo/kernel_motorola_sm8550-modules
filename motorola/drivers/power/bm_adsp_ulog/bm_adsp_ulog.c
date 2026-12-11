@@ -529,7 +529,7 @@ static int bm_ulog_kthread(void *param)
 	return 0;
 }
 
-bool bm_ulog_is_bm_ulog_enabled(struct bm_ulog_dev *bmdev)
+static bool bm_ulog_is_bm_ulog_enabled(struct bm_ulog_dev *bmdev)
 {
 	struct device_node *np = of_find_node_by_path("/chosen");
 	bool rt = false;
@@ -634,7 +634,7 @@ static int bm_ulog_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int bm_ulog_remove(struct platform_device *pdev)
+static void bm_ulog_remove(struct platform_device *pdev)
 {
 	struct bm_ulog_dev *bmdev = platform_get_drvdata(pdev);
 	int rc;
@@ -644,11 +644,9 @@ static int bm_ulog_remove(struct platform_device *pdev)
 	rc = pmic_glink_unregister_client(bmdev->client);
 	if (rc < 0) {
 		pr_err("Error unregistering from pmic_glink, rc=%d\n", rc);
-		return rc;
+		return;
 	}
 	g_bmdev = NULL;
-
-	return 0;
 }
 
 static const struct of_device_id bm_ulog_match_table[] = {

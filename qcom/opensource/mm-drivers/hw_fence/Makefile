@@ -1,3 +1,6 @@
+# kalama out-of-tree module settings (vendor headers, CONFIG_* macros, symvers)
+include $(dir $(lastword $(MAKEFILE_LIST)))../../../../kalama_modules.mk
+
 # SPDX-License-Identifier: GPL-2.0-only
 KBUILD_OPTIONS += MSM_HW_FENCE_ROOT=$(KERNEL_SRC)/$(M)/../
 

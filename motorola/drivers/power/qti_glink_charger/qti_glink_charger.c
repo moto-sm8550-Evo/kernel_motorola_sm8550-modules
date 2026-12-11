@@ -623,7 +623,7 @@ static int qti_charger_get_batt_info(void *data, struct mmi_battery_info *batt_i
 	return rc;
 }
 #if defined(WIRELESS_CPS4035B) || defined(WIRELESS_CPS4019)
-void qti_wireless_charge_dump_info(struct qti_charger *chg, struct wls_dump wls_info)
+static void qti_wireless_charge_dump_info(struct qti_charger *chg, struct wls_dump wls_info)
 {
 	mmi_info(chg, "Wireless dump info -1: CHIP_ID: 0x%04x, MTP_FW_VER: 0x%04x, IRQ STATUS: 0x%04x, "
 		"SYS_MODE:  RX/TX %d, OP_MODE:  BPP/EPP 0x%x, RX_FOP: %dkHz, RX_VOUT: %dmV, "
@@ -674,7 +674,7 @@ void qti_wireless_charge_dump_info(struct qti_charger *chg, struct wls_dump wls_
 	
 }
 #else
-void qti_wireless_charge_dump_info(struct qti_charger *chg, struct wls_dump wls_info)
+static void qti_wireless_charge_dump_info(struct qti_charger *chg, struct wls_dump wls_info)
 {
 	mmi_info(chg, "Wireless dump info -1: CHIP_ID: 0x%04x, MTP_FW_VER: 0x%04x, IRQ STATUS: 0x%04x, "
 		"SYS_MODE:  RX/TX %d, OP_MODE:  BPP/EPP 0x%x, RX_FOP: %dkHz, RX_VOUT: %dmV, "
@@ -2523,7 +2523,7 @@ static int mmi_get_bootarg_dt(char *key, char **value, char *prop, char *spl_fla
 		if (!bootargs_str)
 			goto putnode;
 	}
-	strlcpy(bootargs_str, bootargs_tmp, bootargs_tmp_len + 1);
+	strscpy(bootargs_str, bootargs_tmp, bootargs_tmp_len + 1);
 
 	idx = strnstr(bootargs_str, key, strlen(bootargs_str));
 	if (idx) {
@@ -2558,7 +2558,7 @@ static int mmi_get_sku_type(struct qti_charger *chg, u8 *sku_type)
 
 	if (mmi_get_bootarg("androidboot.radio=", &s) == 0) {
 		if (s != NULL) {
-			strlcpy(androidboot_radio_str, s, RADIO_MAX_LEN);
+			strscpy(androidboot_radio_str, s, RADIO_MAX_LEN);
 			if (!strncmp("PRC", androidboot_radio_str, 3)) {
 				*sku_type = MMI_CHARGER_SKU_PRC;
 			} else if (!strncmp("ROW", androidboot_radio_str, 3)) {
@@ -2598,7 +2598,7 @@ static int mmi_get_hw_revision(struct qti_charger *chg, u16 *hw_rev)
 
 	if (mmi_get_bootarg("androidboot.hwrev=", &s) == 0) {
 		if (s != NULL) {
-			strlcpy(androidboot_hwrev_str, s, RADIO_MAX_LEN);
+			strscpy(androidboot_hwrev_str, s, RADIO_MAX_LEN);
 			ret = kstrtou16(androidboot_hwrev_str, 16, hw_rev);
 			if (ret < 0) {
 				mmi_info(chg, "kstrtou16 error: %d \n", ret);
@@ -2684,7 +2684,7 @@ static int qti_charger_init(struct qti_charger *chg)
 				"mmi,main-battery-enabled")) {
 		struct power_supply_config psy_cfg = {};
 		psy_cfg.drv_data = chg;
-		psy_cfg.of_node = chg->dev->of_node;
+		psy_cfg.fwnode = dev_fwnode(chg->dev);
 		chg->batt_psy = devm_power_supply_register(chg->dev,
 						&batt_psy_desc,
 						&psy_cfg);
@@ -3069,7 +3069,7 @@ static int qti_charger_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int qti_charger_remove(struct platform_device *pdev)
+static void qti_charger_remove(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct qti_charger *chg= dev_get_drvdata(dev);
@@ -3080,8 +3080,6 @@ static int qti_charger_remove(struct platform_device *pdev)
 	if (rc < 0)
 		mmi_err(chg, "pmic_glink_unregister_client failed rc=%d\n",
 			rc);
-
-	return rc;
 }
 
 static const struct of_device_id qti_charger_match_table[] = {

@@ -1812,7 +1812,7 @@ static void mmi_notify_charger_event(struct mmi_charger_chip *chip, int type)
 #define TURBO_CHRG_THRSH_MW 12500
 #define TURBO_CHRG_30W_THRSH_MW 25000
 #define HYPER_CHRG_THRSH_MW 40000
-int mmi_get_battery_charger_rate(struct mmi_charger *charger)
+static int mmi_get_battery_charger_rate(struct mmi_charger *charger)
 {
 	int rate;
 	struct mmi_charger_info *info;
@@ -2584,7 +2584,7 @@ int mmi_unregister_charger_driver(struct mmi_charger_driver *driver)
 }
 EXPORT_SYMBOL(mmi_unregister_charger_driver);
 
-static enum alarmtimer_restart mmi_heartbeat_alarm_cb(struct alarm *alarm,
+static void mmi_heartbeat_alarm_cb(struct alarm *alarm,
 						      ktime_t now)
 {
 	struct mmi_charger_chip *chip = container_of(alarm,
@@ -2598,8 +2598,6 @@ static enum alarmtimer_restart mmi_heartbeat_alarm_cb(struct alarm *alarm,
 	/* Delay by 500 ms to allow devices to resume. */
 	schedule_delayed_work(&chip->heartbeat_work,
 			      msecs_to_jiffies(500));
-
-	return ALARMTIMER_NORESTART;
 }
 
 static int mmi_psy_notifier_call(struct notifier_block *nb, unsigned long val,
@@ -2904,7 +2902,7 @@ static int mmi_charger_probe(struct platform_device *pdev)
 	chip->name = "mmi_charger";
 	chip->dev = &pdev->dev;
 	psy_cfg.drv_data = chip;
-	psy_cfg.of_node = chip->dev->of_node;
+	psy_cfg.fwnode = dev_fwnode(chip->dev);
 	chip->suspended = 0;
 	chip->combo_status = 0;
 	chip->combo_age = 100;
@@ -3019,12 +3017,12 @@ exit:
 	return rc;
 }
 
-static int mmi_charger_remove(struct platform_device *pdev)
+static void mmi_charger_remove(struct platform_device *pdev)
 {
 	struct mmi_charger_chip *chip = platform_get_drvdata(pdev);
 
 	if (!list_empty(&chip->charger_list)) {
-		return -EBUSY;
+		return;
 	}
 
 	cancel_delayed_work(&chip->heartbeat_work);
@@ -3062,8 +3060,6 @@ static int mmi_charger_remove(struct platform_device *pdev)
 	}
 	PM_WAKEUP_UNREGISTER(chip->mmi_hb_wake_source);
 	ipc_log_context_destroy(chip->ipc_log);
-
-	return 0;
 }
 
 static void mmi_charger_shutdown(struct platform_device *pdev)

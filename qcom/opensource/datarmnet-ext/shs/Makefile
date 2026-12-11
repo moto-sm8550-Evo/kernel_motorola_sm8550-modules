@@ -1,19 +1,21 @@
+# kalama out-of-tree module settings (vendor headers, CONFIG_* macros, symvers)
+include $(dir $(lastword $(MAKEFILE_LIST)))../../../../kalama_modules.mk
+
 KERNEL_SRC ?= /lib/modules/$(shell uname -r)/build
 
 DATARMNET_CORE_PATH := datarmnet/core
 RMNET_CORE_PATH := $(KERNEL_SRC)/$(M)/../../$(DATARMNET_CORE_PATH)
 RMNET_CORE_INC_DIR := $(RMNET_CORE_PATH)
 
-KBUILD_OPTIONS := RMNET_SHS_ROOT=$(PWD)
+KBUILD_OPTIONS += RMNET_SHS_ROOT=$(CURDIR)
 KBUILD_OPTIONS += MODNAME?=rmnet_shs
 KBUILD_OPTIONS += RMNET_CORE_INC_DIR=$(RMNET_CORE_INC_DIR)
 KBUILD_OPTIONS += RMNET_CORE_PATH=$(RMNET_CORE_PATH)
 KBUILD_OPTIONS += DATARMNET_CORE_PATH=$(DATARMNET_CORE_PATH)
-KBUILD_EXTRA_SYMBOLS := $(M)/../../$(DATARMNET_CORE_PATH)/Module.symvers
-M ?= $(shell pwd)
+M ?= $(CURDIR)
 
 all:
-	$(MAKE) -C $(KERNEL_SRC) M=$(M) modules $(KBUILD_OPTIONS) $(KBUILD_EXTRA_SYMBOLS)
+	$(MAKE) -C $(KERNEL_SRC) M=$(M) modules $(KBUILD_OPTIONS)
 
 modules_install:
 	$(MAKE) INSTALL_MOD_STRIP=1 -C $(KERNEL_SRC) M=$(M) modules_install

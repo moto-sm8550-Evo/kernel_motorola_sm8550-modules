@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 ccflags-y += -I$(src)/include
+# Motorola rtwo/ctwo/arc/oberon use the RichTap PMIC haptics interface
+ccflags-y += -DCONFIG_RICHTAP_FOR_PMIC_ENABLE=1
 obj-m += qcom-hv-haptics.o
 obj-m += leds-qpnp-vibrator-ldo.o

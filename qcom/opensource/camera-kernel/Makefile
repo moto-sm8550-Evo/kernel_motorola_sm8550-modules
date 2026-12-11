@@ -1,10 +1,12 @@
+# kalama out-of-tree module settings (vendor headers, CONFIG_* macros, symvers)
+include $(dir $(lastword $(MAKEFILE_LIST)))../../../kalama_modules.mk
+
 # Makefile for use with Android's kernel/build system
 
 KBUILD_OPTIONS += CAMERA_KERNEL_ROOT=$(KERNEL_SRC)/$(M)
 KBUILD_OPTIONS += KERNEL_ROOT=$(KERNEL_SRC)
 KBUILD_OPTIONS += MODNAME=camera
 KBUILD_OPTIONS += BOARD_PLATFORM=$(TARGET_BOARD_PLATFORM)
-KBUILD_OPTIONS += KBUILD_EXTRA_SYMBOLS=$(OUT_DIR)/../m2391-modules/qcom/opensource/mmrm-driver/Module.symvers
 
 all: modules
 

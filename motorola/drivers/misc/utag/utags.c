@@ -120,6 +120,9 @@ struct blkdev {
 	size_t size;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0) || defined(CONFIG_MMI_UTAG_RW_BIO)
 	struct block_device *bdev;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0)
+	struct file *bdev_file;
+#endif
 #endif
 };
 
@@ -371,7 +374,7 @@ static int read_head(struct blkdev *cb, struct utag *htag)
 		return -EIO;
 	}
 
-	strlcpy(htag->name, buf->name, MAX_UTAG_NAME - 1);
+	strscpy(htag->name, buf->name, MAX_UTAG_NAME - 1);
 	if (strncmp(htag->name, UTAG_HEAD, MAX_UTAG_NAME)) {
 		pr_err("[%s] invalid or empty utags partition\n", cb->name);
 		vfree(buf);
@@ -399,7 +402,7 @@ static int init_empty(struct ctrl *ctrl)
 	if (!htag)
 		return -ENOMEM;
 
-	strlcpy(htag->name, UTAG_HEAD, MAX_UTAG_NAME);
+	strscpy(htag->name, UTAG_HEAD, MAX_UTAG_NAME);
 	add_utag_tail(htag, UTAG_TAIL, NULL);
 	ctrl->head = htag;
 	queue_work(ctrl->store_queue, &ctrl->store_work);
@@ -463,16 +466,36 @@ static int open_utags(struct blkdev *cb)
 {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0) || defined(CONFIG_MMI_UTAG_RW_BIO)
 	struct block_device *bdev = NULL;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0)
+	struct file *bdev_file;
 
+	/* non-exclusive open (no holder), like blkdev_get_by_path without FMODE_EXCL */
+	bdev_file = bdev_file_open_by_path(cb->name, BLK_OPEN_READ | BLK_OPEN_WRITE,
+					   NULL, NULL);
+	if (IS_ERR(bdev_file)) {
+		pr_err("(%s) failed get block device\n", cb->name);
+		return -EIO;
+	}
+	/* drop the reference taken by a previous open of the same device */
+	if (cb->bdev_file)
+		fput(cb->bdev_file);
+	cb->bdev_file = bdev_file;
+	bdev = file_bdev(bdev_file);
+#else
 	bdev = blkdev_get_by_path(cb->name, FMODE_READ | FMODE_WRITE, cb);
 
 	if (IS_ERR(bdev)) {
 		pr_err("(%s) failed get block device\n", cb->name);
 		return -EIO;
 	}
+#endif
 
 	cb->bdev = bdev;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
+	cb->size = bdev_nr_bytes(bdev);
+#else
 	cb->size = i_size_read(bdev->bd_inode);
+#endif
 	cb->filep = NULL;
 	pr_debug("%s: read inode size %lu\n", __func__, cb->size);
 #else
@@ -683,7 +706,7 @@ static int add_utag_tail(struct utag *head, char *utag_name, char *utag_type)
 	if (!new)
 		return -ENOMEM;
 
-	strlcpy(new->name, utag, MAX_UTAG_NAME);
+	strscpy(new->name, utag, MAX_UTAG_NAME);
 	new->size = new->flags = new->util = 0;
 
 	if (!tail->prev) { /* tail is in fact the head */
@@ -745,10 +768,10 @@ static int proc_utag_file(char *utag_name, char *utag_type,
 	node = kzalloc(sizeof(struct proc_node), GFP_KERNEL);
 	if (node) {
 		list_add_tail(&node->entry, &ctrl->node_list);
-		strlcpy(node->file_name, files[mode], MAX_UTAG_NAME);
-		strlcpy(node->name, utag_name, MAX_UTAG_NAME);
+		strscpy(node->file_name, files[mode], MAX_UTAG_NAME);
+		strscpy(node->name, utag_name, MAX_UTAG_NAME);
 		if (utag_type)
-			strlcpy(node->type, utag_type, MAX_UTAG_NAME);
+			strscpy(node->type, utag_type, MAX_UTAG_NAME);
 		else
 			node->type[0] = 0;
 		node->mode = mode;
@@ -840,8 +863,8 @@ static struct proc_dir_entry *proc_utag_dir(struct ctrl *ctrl,
 	dnode->ctrl = ctrl;
 	dnode->dir = dir;
 	list_add_tail(&dnode->entry, &ctrl->dir_list);
-	strlcpy(dnode->name, tname, MAX_UTAG_NAME);
-	strlcpy(dnode->path, path, MAX_UTAG_NAME);
+	strscpy(dnode->name, tname, MAX_UTAG_NAME);
+	strscpy(dnode->path, path, MAX_UTAG_NAME);
 
 	if (!populate)
 		return dir;
@@ -878,8 +901,8 @@ static struct utag *thaw_tags(size_t block_size, void *buf)
 				return NULL;
 		}
 
-		strlcpy(cur->name, frozen->name, MAX_UTAG_NAME - 1);
-		strlcpy(cur->name_only, frozen->name, MAX_UTAG_NAME-1);
+		strscpy(cur->name, frozen->name, MAX_UTAG_NAME - 1);
+		strscpy(cur->name_only, frozen->name, MAX_UTAG_NAME-1);
 		sep = strnchr(cur->name_only, MAX_UTAG_NAME, ':');
 		if (sep)
 			*sep = 0;
@@ -1108,7 +1131,7 @@ static struct utag *load_utags(struct blkdev *cb)
  * Wrapper to call load_utags as a work function
  *
  */
-void load_work_func(struct work_struct *work)
+static void load_work_func(struct work_struct *work)
 {
 	struct ctrl *ctrl = container_of(work, struct ctrl, load_work);
 
@@ -1172,7 +1195,7 @@ static int check_utag_range(char *tag, struct utag *head, char *data,
 	size_t len, data_len;
 
 	/* copy utag name and append .range */
-	strlcpy(rtag, tag, MAX_UTAG_NAME);
+	strscpy(rtag, tag, MAX_UTAG_NAME);
 	tok = strnchr(rtag, MAX_UTAG_NAME, ':');
 	if (tok)
 		*tok = 0;
@@ -1334,7 +1357,7 @@ out:
  * Wrappers to call store_utags as a work function
  *
  */
-void store_work_func(struct work_struct *work)
+static void store_work_func(struct work_struct *work)
 {
 	int rc;
 	struct ctrl *ctrl = container_of(work, struct ctrl, store_work);
@@ -1978,7 +2001,7 @@ static int utag_get_bootarg(char *key, char **value, char *prop, char *spl_flag)
 		if (!bootargs_str)
 			goto err_putnode;
 	}
-	strlcpy(bootargs_str, bootargs_ptr, bootargs_ptr_len + 1);
+	strscpy(bootargs_str, bootargs_ptr, bootargs_ptr_len + 1);
 
 	idx = strnstr(bootargs_str, key, strlen(bootargs_str));
 	if (idx) {
@@ -2204,7 +2227,7 @@ static int utags_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int utags_remove(struct platform_device *pdev)
+static void utags_remove(struct platform_device *pdev)
 {
 	struct ctrl *ctrl = dev_get_drvdata(&pdev->dev);
 
@@ -2229,7 +2252,6 @@ static int utags_remove(struct platform_device *pdev)
 
 	devm_kfree(&pdev->dev, ctrl);
 	dev_set_drvdata(&pdev->dev, NULL);
-	return 0;
 }
 
 #ifdef CONFIG_OF
@@ -2265,7 +2287,9 @@ late_initcall(utags_init);
 module_exit(utags_exit);
 
 MODULE_LICENSE("GPL");
-#if KERNEL_VERSION(5, 4, 0) <= LINUX_VERSION_CODE
+#if KERNEL_VERSION(6, 13, 0) <= LINUX_VERSION_CODE
+MODULE_IMPORT_NS("ANDROID_GKI_VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
+#elif KERNEL_VERSION(5, 4, 0) <= LINUX_VERSION_CODE
 MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
 #endif
 MODULE_AUTHOR("Motorola Mobility LLC");

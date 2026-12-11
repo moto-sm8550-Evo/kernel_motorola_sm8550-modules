@@ -1,3 +1,6 @@
+# kalama out-of-tree module settings (vendor headers, CONFIG_* macros, symvers)
+include $(dir $(lastword $(MAKEFILE_LIST)))../../../kalama_modules.mk
+
 KBUILD_OPTIONS+= MMRM_ROOT=$(KERNEL_SRC)/$(M)
 
 all: modules

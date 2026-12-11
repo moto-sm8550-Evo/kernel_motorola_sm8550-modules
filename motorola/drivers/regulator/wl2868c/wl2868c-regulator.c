@@ -327,7 +327,7 @@ static int wl2868c_regulator_init(struct wl2868c *chip)
 	return 0;
 }
 
-static int wl2868c_i2c_probe(struct i2c_client *client, const struct i2c_device_id *id)
+static int wl2868c_i2c_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
 	struct wl2868c *chip;
@@ -442,23 +442,21 @@ static void wl2868c_i2c_shutdown(struct i2c_client *client)
 	}
 }
 
-static int wl2868c_i2c_remove(struct i2c_client *client)
+static void wl2868c_i2c_remove(struct i2c_client *client)
 {
 	struct wl2868c *chip = i2c_get_clientdata(client);
 	struct gpio_desc *desc;
-	int ret = 0;
 
 	if (chip->chip_cs_pin > 0) {
 		desc = gpio_to_desc(chip->chip_cs_pin);
-		ret = gpiod_direction_output_raw(desc, GPIOF_INIT_LOW);
+		/* GPIOF_INIT_LOW (0) is gone: drive the pin low */
+		gpiod_direction_output_raw(desc, 0);
 	}
 
 	if (NULL != chip->vio_reg) {
 		regulator_disable(chip->vio_reg);
 		regulator_put(chip->vio_reg);
 	}
-
-	return ret;
 }
 
 static const struct i2c_device_id wl2868c_i2c_id[] = {

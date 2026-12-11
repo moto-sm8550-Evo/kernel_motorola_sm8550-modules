@@ -28,7 +28,16 @@
 
 #ifdef IPA_OFFLOAD
 	#ifdef CONFIG_ARCH_KALAMA
+		/*
+		 * This UAPI header needs <stddef.h>, which kernel code no longer
+		 * gets since 5.18. It is only included here to test
+		 * IPA_WDI_OPT_DPATH, which no IPA header of this tree defines.
+		 */
+		#if __has_include(<stddef.h>)
 		#include "../../../../dataipa/drivers/platform/msm/ipa/ipa_test_module/ipa_test_module.h"
+		#else
+		#include <linux/msm_ipa.h>
+		#endif
 		#ifndef IPA_WDI_OPT_DPATH
 			#undef IPA_OFFLOAD
 			#undef IPA_OPT_WIFI_DP

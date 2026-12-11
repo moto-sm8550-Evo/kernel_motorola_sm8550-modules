@@ -1,15 +1,20 @@
+# kalama out-of-tree module settings (vendor headers, CONFIG_* macros, symvers)
+# (make -C .kiwi_v2: .kiwi_v2 is a symlink to ".", the working directory is
+# this one, four levels below the repo root)
+include $(dir $(lastword $(MAKEFILE_LIST)))../../../../kalama_modules.mk
+
 KERNEL_SRC ?= /lib/modules/$(shell uname -r)/build
 
 # The Make variable $(M) must point to the directory that contains the module
 # source code (which includes this Makefile). It can either be an absolute or a
 # relative path. If it is a relative path, then it must be relative to the
 # kernel source directory (KERNEL_SRC). An absolute path can be obtained very
-# easily through $(shell pwd). Generating a path relative to KERNEL_SRC is
+# easily through $(CURDIR). Generating a path relative to KERNEL_SRC is
 # difficult and we accept some outside help by letting the caller override the
 # variable $(M). Allowing a relative path for $(M) enables us to have the build
 # system put output/object files (.o, .ko.) into a directory different from the
 # module source directory.
-M ?= $(shell pwd)
+M ?= $(CURDIR)
 
 ifeq ($(WLAN_ROOT),)
 WLAN_CHIPSET := qca_cld3
@@ -37,9 +42,12 @@ KBUILD_OPTIONS += \
     MODNAME=$(WLAN_CHIPSET)_$(LOCAL_DEV_NAME) \
     DEVNAME=$(LOCAL_DEV_NAME) \
     WLAN_CTRL_NAME=wlan
+
+# The Kbuild prefixes WLAN_ROOT (already absolute here) with the path of
+# ANDROID_BUILD_TOP when that is set in the environment
+KBUILD_OPTIONS += ANDROID_BUILD_TOP=
 endif
 
-KBUILD_OPTIONS += KBUILD_EXTRA_SYMBOLS=$(OUT_DIR)/../m2391-modules/qcom/opensource/wlan/platform/Module.symvers
 
 all:
 	$(MAKE) -C $(KERNEL_SRC) M=$(M) modules $(KBUILD_OPTIONS)

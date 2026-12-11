@@ -1,3 +1,4 @@
+include $(dir $(lastword $(MAKEFILE_LIST)))../../../kalama_modules.mk
 all: modules
 
 modules:

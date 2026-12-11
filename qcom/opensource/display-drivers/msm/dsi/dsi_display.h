@@ -897,4 +897,6 @@ void dsi_display_set_cmd_tx_ctrl_flags(struct dsi_display *display,
  */
 int dsi_display_update_transfer_time(void *display, u32 transfer_time);
 
+bool dsi_display_is_panel_enable(int panel_index, int *probe_status);
+
 #endif /* _DSI_DISPLAY_H_ */

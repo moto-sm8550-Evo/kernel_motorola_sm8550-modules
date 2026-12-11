@@ -1,5 +1,9 @@
-#ifndef _M2381_SOC_CONFIG_H
-#define _M2381_SOC_CONFIG_H
+#ifndef _KALAMA_SOC_CONFIG_H
+#define _KALAMA_SOC_CONFIG_H
+/* in-tree CONFIG_CORESIGHT is disabled: the core comes from hwtracing_coresight */
+#ifndef CONFIG_CORESIGHT_MODULE
+#define CONFIG_CORESIGHT_MODULE 1
+#endif
 #ifndef CONFIG_QCOM_MEM_BUF_MSGQ_MODULE
 #define CONFIG_QCOM_MEM_BUF_MSGQ_MODULE 1
 #endif

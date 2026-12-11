@@ -17,6 +17,7 @@
 #include <linux/touchscreen_mmi.h>
 #include <linux/of.h>
 #include <linux/slab.h>
+#include <drm/drm_panel.h>
 
 static ssize_t ts_mmi_panel_supplier_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
@@ -265,7 +266,7 @@ int ts_mmi_parse_dt(struct ts_mmi_dev *touch_cdev,
 			of_node_put(child);
 
 			if (id == panel_id && ver == panel_ver) {
-				strlcpy(touch_cdev->panel_supplier, child->name,
+				strscpy(touch_cdev->panel_supplier, child->name,
 					sizeof(touch_cdev->panel_supplier));
 				break;
 			}

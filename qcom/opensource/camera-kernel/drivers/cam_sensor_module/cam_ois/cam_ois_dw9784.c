@@ -75,7 +75,7 @@ static void dw9784_delay_ms(uint32_t ms)
 	return;
 }
 
-void dw9784_ois_reset(struct camera_io_master * io_master_info)
+static void dw9784_ois_reset(struct camera_io_master * io_master_info)
 {
 	CAM_INFO(CAM_OIS, "[dw9784_ois_reset] ois reset");
 	dw9784_cci_write(io_master_info, 0xD002, 0x0001); /* DW9784_DBGc reset */
@@ -85,7 +85,7 @@ void dw9784_ois_reset(struct camera_io_master * io_master_info)
 	dw9784_cci_write(io_master_info, 0xEBF1, 0x56FA); /* User protection release */
 }
 
-void dw9784_code_pt_off(struct camera_io_master * io_master_info)
+static void dw9784_code_pt_off(struct camera_io_master * io_master_info)
 {
 	CAM_INFO(CAM_OIS, "[dw9784_code_pt_off] start");
 	/* release all protection */
@@ -94,7 +94,7 @@ void dw9784_code_pt_off(struct camera_io_master * io_master_info)
 	CAM_INFO(CAM_OIS, "[dw9784_code_pt_off] finish");
 }
 
-void dw9784_pid_erase(struct camera_io_master * io_master_info)
+static void dw9784_pid_erase(struct camera_io_master * io_master_info)
 {
 	CAM_INFO(CAM_OIS, "[dw9784_pid_erase] start pid flash(IF) erase");
 	dw9784_cci_write(io_master_info, 0xde03, 0x0000);			// page 0
@@ -104,7 +104,7 @@ void dw9784_pid_erase(struct camera_io_master * io_master_info)
 	CAM_INFO(CAM_OIS, "[dw9784_pid_erase] finish");
 }
 
-void dw9784_fw_eflash_erase(struct camera_io_master * io_master_info)
+static void dw9784_fw_eflash_erase(struct camera_io_master * io_master_info)
 {
 	CAM_INFO(CAM_OIS, "[dw9784_fw_eflash_erase] start fw flash erase");
 	dw9784_cci_write(io_master_info, 0xde03, 0x0000);			// 4k Sector_0
@@ -134,7 +134,7 @@ void dw9784_fw_eflash_erase(struct camera_io_master * io_master_info)
 	CAM_INFO(CAM_OIS, "[dw9784_fw_eflash_erase] finish");
 }
 
-void dw9784_flash_acess(struct camera_io_master * io_master_info)
+static void dw9784_flash_acess(struct camera_io_master * io_master_info)
 {
 	CAM_INFO(CAM_OIS, "[dw9784_flash_acess] execution");
 	/* release all protection */
@@ -144,7 +144,7 @@ void dw9784_flash_acess(struct camera_io_master * io_master_info)
 	dw9784_delay_ms(1);
 }
 
-int dw9784_whoami_chk(struct camera_io_master * io_master_info)
+static int dw9784_whoami_chk(struct camera_io_master * io_master_info)
 {
 	uint16_t sec_chip_id;
 	dw9784_cci_write(io_master_info, 0xD000, 0x0001); /* chip enable */
@@ -168,7 +168,7 @@ int dw9784_whoami_chk(struct camera_io_master * io_master_info)
 	return 0;
 }
 
-int dw9784_checksum_fw_chk(struct camera_io_master * io_master_info)
+static int dw9784_checksum_fw_chk(struct camera_io_master * io_master_info)
 {
 	/*
 	Bit [0]: FW checksum error

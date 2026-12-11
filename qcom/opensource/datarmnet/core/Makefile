@@ -1,3 +1,6 @@
+# kalama out-of-tree module settings (vendor headers, CONFIG_* macros, symvers)
+include $(dir $(lastword $(MAKEFILE_LIST)))../../../../kalama_modules.mk
+
 ifeq ($(RELEASE_PACKAGE),1)
 EXTRA_CFLAGS+=-DRELEASE_PACKAGE
 endif
@@ -9,7 +12,7 @@ else
 CCFLAGS += -m32
 endif
 
-M ?= $(shell pwd)
+M ?= $(CURDIR)
 #obj-m := rmnet_core.o rmnet_ctl.o
 
 rmnet_core-y += 	rmnet_config.o \
@@ -37,7 +40,7 @@ endif
 
 KERNEL_SRC ?= /lib/modules/$(shell uname -r)/build
 
-KBUILD_OPTIONS := RMNET_CORE_ROOT=$(PWD)
+KBUILD_OPTIONS += RMNET_CORE_ROOT=$(CURDIR)
 KBUILD_OPTIONS += MODNAME?=rmnet_core
 
 all:

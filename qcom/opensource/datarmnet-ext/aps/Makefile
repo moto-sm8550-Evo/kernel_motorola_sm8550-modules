@@ -1,3 +1,6 @@
+# kalama out-of-tree module settings (vendor headers, CONFIG_* macros, symvers)
+include $(dir $(lastword $(MAKEFILE_LIST)))../../../../kalama_modules.mk
+
 #By default build for CLD
 RMNET_APS_SELECT := CONFIG_RMNET_APS=m
 
@@ -10,9 +13,8 @@ KBUILD_OPTIONS += $(KBUILD_EXTRA) # Extra config if any
 KBUILD_OPTIONS += RMNET_CORE_INC_DIR=$(RMNET_CORE_INC_DIR)
 KBUILD_OPTIONS += RMNET_CORE_PATH=$(RMNET_CORE_PATH)
 KBUILD_OPTIONS += DATARMNET_CORE_PATH=$(DATARMNET_CORE_PATH)
-KBUILD_EXTRA_SYMBOLS := $(M)/../../$(DATARMNET_CORE_PATH)/Module.symvers
 
-M ?= $(shell pwd)
+M ?= $(CURDIR)
 
 all:
 	$(MAKE) -C $(KERNEL_SRC) M=$(M) modules $(KBUILD_OPTIONS)

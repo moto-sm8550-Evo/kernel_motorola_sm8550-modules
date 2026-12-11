@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-DATAIPA_ROOT ?= $(srctree)/../m2391-modules/qcom/opensource/dataipa
+DATAIPA_ROOT ?= $(srctree)/../sm8550-modules/qcom/opensource/dataipa
 DATAIPADRVTOP = $(srctree)/techpack/dataipa/drivers/platform/msm
 
 #MSMs - GKI

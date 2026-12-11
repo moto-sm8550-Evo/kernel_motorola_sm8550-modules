@@ -1,4 +1,3 @@
-obj-y += bluetooth/
 obj-y += bus_mhi_devices/
 obj-y += bus_mhi_host/
 obj-y += char/
@@ -21,16 +20,13 @@ obj-y += leds/
 obj-y += mailbox/
 obj-y += media_platform_msm_synx/
 obj-y += mfd/
-obj-y += net_bluetooth/
-obj-y += net_bluetooth_hidp/
-obj-y += net_bluetooth_rfcomm/
 obj-y += net_ipa/
 obj-y += net_qrtr/
-obj-y += net_rfkill/
 obj-y += nvmem/
 obj-y += phy_qualcomm/
 obj-y += pinctrl/
 obj-y += power_reset/
+obj-y += power_supply/
 obj-y += pwm/
 obj-y += regulator/
 obj-y += remoteproc/
@@ -55,6 +51,6 @@ obj-y += soc_qcom_mem_buf/
 obj-y += dma-buf_heaps/
 obj-y += pci_controller/
 
-ifneq ($(M2381_DEFER_USB_CLIENTS),1)
+ifneq ($(KALAMA_DEFER_USB_CLIENTS),1)
 obj-y += sound_usb_qcom/ usb_gadget_function/
 endif

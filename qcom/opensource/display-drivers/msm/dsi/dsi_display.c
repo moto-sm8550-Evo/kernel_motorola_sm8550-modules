@@ -61,7 +61,7 @@ static int dsi_display_enable_status (struct dsi_display *display, bool enable);
 static void dsi_display_is_probed(struct dsi_display *display,
 					int probe_status);
 
-bool is_skip_op_required(struct dsi_display *display)
+static bool is_skip_op_required(struct dsi_display *display)
 {
 	if (!display)
 		return false;
@@ -266,7 +266,7 @@ int dsi_display_set_backlight(struct drm_connector *connector,
 		(panel->bl_config.bl_level && !bl_lvl) ||
 		(nowtimejiffies - lasttimejiffies) > 500 ||
 		lastTrend != curTrend) {
-		pr_info("set_backlight from %u to %u, Trend[cur:last=%d:%d], max[bl:brightness:thermal=%d:%d:%d], for %s\n",
+		pr_info("set_backlight from %u to %u, Trend[cur:last=%d:%d], max[bl:brightness:thermal=%d:%d:%lu], for %s\n",
 		        (u32)(panel->bl_config.bl_level), (u32)bl_lvl, curTrend, lastTrend, panel->bl_config.bl_max_level,
 		        panel->bl_config.brightness_max_level, c_conn->thermal_max_brightness, panel->name);
 		lasttimejiffies = nowtimejiffies;
@@ -1608,7 +1608,7 @@ exit:
 	return rc;
 }
 
-int dsi_display_read_elvss_volt(void *display)
+static int dsi_display_read_elvss_volt(void *display)
 {
 	struct dsi_display *dsi_display = display;
 	struct dsi_panel *panel;
@@ -2300,6 +2300,7 @@ static ssize_t debugfs_read_esd_check_mode(struct file *file,
 		break;
 	case ESD_MODE_TE_CHK_REG_RD:
 		rc = snprintf(buf, len, "te_chk_reg_rd");
+		fallthrough;
 	default:
 		rc = snprintf(buf, len, "invalid");
 		break;
@@ -6827,7 +6828,7 @@ static const struct attribute *sde_conn_panel_attrs[] = {
 	NULL
 };
 
-int moto_panel_sysfs_add(struct dsi_display *display)
+static int moto_panel_sysfs_add(struct dsi_display *display)
 {
 	int ret;
 	if (!display || !display->drm_conn || !display->drm_conn->kdev) {
@@ -6838,7 +6839,7 @@ int moto_panel_sysfs_add(struct dsi_display *display)
 	ret = sysfs_create_files(&display->drm_conn->kdev->kobj, sde_conn_panel_attrs);
 	dsi_display_ext_init(display);
 
-	DSI_INFO(" sysfs add done, ret\n", ret);
+	DSI_INFO(" sysfs add done, ret=%d\n", ret);
 	display->sysfs_add_done = true;
 
 	return ret;
@@ -9628,7 +9629,7 @@ static int dsi_display_chk_esd_recovery(struct dsi_display *display)
 		}
 
 		if (disp_esd_trigger > 0 && disp_esd_trigger < MAX_ESD_RECOVERY_RETRY) {
-			DSI_WARN("ESD: disp_esd_trigger=%d, trigger ESD again\n");
+			DSI_WARN("ESD: disp_esd_trigger=%d, trigger ESD again\n", disp_esd_trigger);
 			dsi_display_trigger_panel_dead_event(display);
 		} else if (disp_esd_trigger >= MAX_ESD_RECOVERY_RETRY) {
 			DSI_ERR("ESD: disp_esd_trigger=%d is Max, calling BUG\n",

@@ -2315,10 +2315,10 @@ int dsi_panel_parse_panel_cfg(struct dsi_panel *panel, bool is_primary)
 
 	if (!pname || strlen(pname) == 0) {
 		DSI_WARN("Failed to get mmi,panel_name\n");
-		strlcpy(panel->panel_name, DSI_PANEL_UNKNOWN_PANEL_NAME,
+		strscpy(panel->panel_name, DSI_PANEL_UNKNOWN_PANEL_NAME,
 				sizeof(panel->panel_name));
 	} else
-		strlcpy(panel->panel_name, pname, sizeof(panel->panel_name));
+		strscpy(panel->panel_name, pname, sizeof(panel->panel_name));
 
 	DSI_DEBUG("esd_utage_enable=%d\n", panel->esd_utag_enable);
 
@@ -4905,7 +4905,7 @@ static int dsi_panel_get_pwr_mode(struct dsi_panel *panel, u8 *val)
 
 	display = container_of(panel->host, struct dsi_display, host);
 	if (!display) {
-		DSI_ERR("failed to retrieve display handle\n", display);
+		DSI_ERR("failed to retrieve display handle\n");
 		rc = -EINVAL;
 		goto end;
 	}
@@ -5150,10 +5150,10 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
 				"qcom,mdss-dsi-panel-supplier", NULL);
 	if (!pname || strlen(pname) == 0) {
 		DSI_WARN("Failed to get qcom,mdss-dsi-panel-supplier\n");
-		strlcpy(panel->panel_supplier, DSI_PANEL_UNKNOWN_PANEL_NAME,
+		strscpy(panel->panel_supplier, DSI_PANEL_UNKNOWN_PANEL_NAME,
 				sizeof(panel->panel_supplier));
 	} else
-		strlcpy(panel->panel_supplier, pname, sizeof(panel->panel_supplier));
+		strscpy(panel->panel_supplier, pname, sizeof(panel->panel_supplier));
 
 	/*
 	 * Set panel type to LCD as default.
@@ -6594,7 +6594,7 @@ int dsi_panel_enable(struct dsi_panel *panel)
 
 	ktime_get_real_ts64(&timestampEnd);
 	dts = timespec64_sub(timestampEnd, timestampStart);
-	DSI_INFO("-: no_panel_on_read_support=%d, panel_power_cnt=%d, took %ld ms\n",
+	DSI_INFO("-: no_panel_on_read_support=%d, panel_power_cnt=%d, took %lld ms\n",
 		panel->no_panel_on_read_support, panel->panel_power_cnt, timespec64_to_ns(&dts)/1000000);
 
 	panel->panel_initialized = true;

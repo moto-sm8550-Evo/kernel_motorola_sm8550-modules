@@ -19,6 +19,7 @@
 #include <linux/of_gpio.h>
 #include <linux/err.h>
 #include <linux/random.h>
+#include <linux/alarmtimer.h>
 
 #include <linux/string.h>
 #include <linux/file.h>
@@ -52,7 +53,8 @@ static int g_is_gsi_mode = 0;
 
 extern const char *cmd_set_prop_map[DSI_CMD_SET_MAX];
 
-static enum alarmtimer_restart dsi_display_wakeup_timer_func(struct alarm *alarm, ktime_t now)
+/* alarm callbacks return void since 6.13 */
+static void dsi_display_wakeup_timer_func(struct alarm *alarm, ktime_t now)
 {
 	ktime_t start, add;
 	int randomTime = 0;
@@ -62,13 +64,11 @@ static enum alarmtimer_restart dsi_display_wakeup_timer_func(struct alarm *alarm
 	if (g_wakeup_timer_interval != 0) {
 		//srand(time(NULL));
 		start = ktime_get_boottime();
-		randomTime = prandom_u32_max(g_wakeup_timer_interval) + g_wakeup_timer_interval;
+		randomTime = get_random_u32_below(g_wakeup_timer_interval) + g_wakeup_timer_interval;
 		add = ktime_set(randomTime, 0);
 		alarm_start(g_wakeup_timer, ktime_add(start, add));
 		pr_info("%s: randomTimer %d seconds set\n", __func__, randomTime);
 	}
-
-	return ALARMTIMER_NORESTART;
 }
 
 int mot_atoi(const char *src)
@@ -328,7 +328,7 @@ static bool dsi_panel_mot_parse_commands(char* str, u32* length, struct dsi_disp
 
 	mode_timing = &display_mode->timing;
 	priv_info = display_mode->priv_info;
-	pr_info("panel h_active:%d HFP:%d HBP:%d HPW:%d h_skew:%d,   v_active:%d VFP:%d VBP:%d VPW:%d,   panel clk rate:%d mdp_transfer_time_us:%d refresh_rate:%d\n",
+	pr_info("panel h_active:%d HFP:%d HBP:%d HPW:%d h_skew:%d,   v_active:%d VFP:%d VBP:%d VPW:%d,   panel clk rate:%llu mdp_transfer_time_us:%d refresh_rate:%d\n",
 	            mode_timing->h_active, mode_timing->h_front_porch, mode_timing->h_back_porch, mode_timing->h_sync_width, mode_timing->h_skew,
 	            mode_timing->v_active, mode_timing->v_front_porch, mode_timing->v_back_porch, mode_timing->v_sync_width,
 	            priv_info->clk_rate_hz , priv_info->mdp_transfer_time_us, mode_timing->refresh_rate);
@@ -348,7 +348,7 @@ static bool dsi_panel_mot_parse_commands(char* str, u32* length, struct dsi_disp
 				*length = posEnd - pcur + 1;
 			}
 			if (posEnd) {
-				pr_info("posStart address(%llx), val: posStart[0][1][2]=[%2x][%2x][%2x],   posEnd address(%llx), val: posEnd[0][1][2]=[%2x][%2x][%2x]\n",
+				pr_info("posStart address(%p), val: posStart[0][1][2]=[%2x][%2x][%2x],   posEnd address(%p), val: posEnd[0][1][2]=[%2x][%2x][%2x]\n",
 					posStart, posStart[0], posStart[1], posStart[2], posEnd, posEnd[0], posEnd[1], posEnd[2]);
 				len = posEnd - posStart - 1;
 				//*length = len - 1;
@@ -366,7 +366,7 @@ static bool dsi_panel_mot_parse_commands(char* str, u32* length, struct dsi_disp
 				data = (u8*)pbuf;
 				posEnd = pbuf + len;
 				memset(numstr, 0, 8);
-				pr_info("bufStart address(%llx), val: bufStart[0][1][2]=[%2x][%2x][%2x],   bufEnd address(%llx), val: bufEnd[0][1][2]=[%2x][%2x][%2x], len=%d\n",
+				pr_info("bufStart address(%p), val: bufStart[0][1][2]=[%2x][%2x][%2x],   bufEnd address(%p), val: bufEnd[0][1][2]=[%2x][%2x][%2x], len=%d\n",
 					pbuf, pbuf[0], pbuf[1], pbuf[2], posEnd, posEnd[0], posEnd[1], posEnd[2], len);
 				pLine = pbuf;
 				pLineEnd = posEnd;
@@ -389,16 +389,16 @@ static bool dsi_panel_mot_parse_commands(char* str, u32* length, struct dsi_disp
 							token = strstr(pLine, "/*");
 					}
 					if (token) {
-						//pr_info("there is comment '/*' in pLine address: %llx, token[0]=%c, pLine str: %s\n", pLine, token[0], pLine);
+						//pr_info("there is comment '/*' in pLine address: %p, token[0]=%c, pLine str: %s\n", pLine, token[0], pLine);
 						token[0] = '\0';
 					} else {
 						token = pLineEnd;
 					}
-					//pr_info("#pre pLine address: %llx, pLine[0]=%x, pLine str: %s\n", pLine, pLine[0], pLine);
+					//pr_info("#pre pLine address: %p, pLine[0]=%x, pLine str: %s\n", pLine, pLine[0], pLine);
 					pLine = dsi_panel_line_remove_front_space(pLine);
-					pr_info("=pst pLine address: %llx, pLine[0]=%x, pLine str: %s\n", pLine, pLine[0], pLine);
+					pr_info("=pst pLine address: %p, pLine[0]=%x, pLine str: %s\n", pLine, pLine[0], pLine);
 					//pr_info("token address:     %llx,      token[0][1][2]=[%2x][%2x][%2x]\n", token, token[0], token[1], token[2]);
-					//pr_info("pLineEnd address: %llx, pLineEnd[0][1][2]=[%2x][%2x][%2x]\n", pLineEnd, pLineEnd[0], pLineEnd[1], pLineEnd[2]);
+					//pr_info("pLineEnd address: %p, pLineEnd[0][1][2]=[%2x][%2x][%2x]\n", pLineEnd, pLineEnd[0], pLineEnd[1], pLineEnd[2]);
 					pLineEnd += 2;
 					if (pLine != token) {
 						for(token = strtok(pLine, delim); token != NULL; token = strtok(NULL, delim)) {
@@ -408,7 +408,7 @@ static bool dsi_panel_mot_parse_commands(char* str, u32* length, struct dsi_disp
 							}
 						}
 					} else
-						pr_info("nothing line: %llx, pLine str: %s\n", pLine, pLine);
+						pr_info("nothing line: %p, pLine str: %s\n", pLine, pLine);
 
 					pbuf = pLineEnd ;
 					pLine = pLineEnd;
@@ -500,7 +500,7 @@ static bool dsi_panel_mot_parse_param_commands(char* str, u32* length, struct ds
 				*length = posEnd - pcur + 1;
 			}
 			if (posEnd) {
-				pr_info("posStart address(%llx), val: posStart[0][1][2]=[%2x][%2x][%2x],   posEnd address(%llx), val: posEnd[0][1][2]=[%2x][%2x][%2x]\n",
+				pr_info("posStart address(%p), val: posStart[0][1][2]=[%2x][%2x][%2x],   posEnd address(%p), val: posEnd[0][1][2]=[%2x][%2x][%2x]\n",
 					posStart, posStart[0], posStart[1], posStart[2], posEnd, posEnd[0], posEnd[1], posEnd[2]);
 				len = posEnd - posStart - 1;
 				//*length = len - 1;
@@ -518,7 +518,7 @@ static bool dsi_panel_mot_parse_param_commands(char* str, u32* length, struct ds
 				data = (u8*)pbuf;
 				posEnd = pbuf + len;
 				memset(numstr, 0, 8);
-				pr_info("bufStart address(%llx), val: bufStart[0][1][2]=[%2x][%2x][%2x],   bufEnd address(%llx), val: bufEnd[0][1][2]=[%2x][%2x][%2x], len=%d\n",
+				pr_info("bufStart address(%p), val: bufStart[0][1][2]=[%2x][%2x][%2x],   bufEnd address(%p), val: bufEnd[0][1][2]=[%2x][%2x][%2x], len=%d\n",
 					pbuf, pbuf[0], pbuf[1], pbuf[2], posEnd, posEnd[0], posEnd[1], posEnd[2], len);
 				pLine = pbuf;
 				pLineEnd = posEnd;
@@ -541,16 +541,16 @@ static bool dsi_panel_mot_parse_param_commands(char* str, u32* length, struct ds
 							token = strstr(pLine, "/*");
 					}
 					if (token) {
-						//pr_info("there is comment '/*' in pLine address: %llx, token[0]=%c, pLine str: %s\n", pLine, token[0], pLine);
+						//pr_info("there is comment '/*' in pLine address: %p, token[0]=%c, pLine str: %s\n", pLine, token[0], pLine);
 						token[0] = '\0';
 					} else {
 						token = pLineEnd;
 					}
-					//pr_info("#pre pLine address: %llx, pLine[0]=%x, pLine str: %s\n", pLine, pLine[0], pLine);
+					//pr_info("#pre pLine address: %p, pLine[0]=%x, pLine str: %s\n", pLine, pLine[0], pLine);
 					pLine = dsi_panel_line_remove_front_space(pLine);
-					pr_info("=pst pLine address: %llx, pLine[0]=%x, pLine str: %s\n", pLine, pLine[0], pLine);
+					pr_info("=pst pLine address: %p, pLine[0]=%x, pLine str: %s\n", pLine, pLine[0], pLine);
 					//pr_info("token address:     %llx,      token[0][1][2]=[%2x][%2x][%2x]\n", token, token[0], token[1], token[2]);
-					//pr_info("pLineEnd address: %llx, pLineEnd[0][1][2]=[%2x][%2x][%2x]\n", pLineEnd, pLineEnd[0], pLineEnd[1], pLineEnd[2]);
+					//pr_info("pLineEnd address: %p, pLineEnd[0][1][2]=[%2x][%2x][%2x]\n", pLineEnd, pLineEnd[0], pLineEnd[1], pLineEnd[2]);
 					pLineEnd += 2;
 					if (pLine != token) {
 						for(token = strtok(pLine, delim); token != NULL; token = strtok(NULL, delim)) {
@@ -560,7 +560,7 @@ static bool dsi_panel_mot_parse_param_commands(char* str, u32* length, struct ds
 							}
 						}
 					} else
-						pr_info("nothing line: %llx, pLine str: %s\n", pLine, pLine);
+						pr_info("nothing line: %p, pLine str: %s\n", pLine, pLine);
 
 					pbuf = pLineEnd ;
 					pLine = pLineEnd;
@@ -720,7 +720,7 @@ bool dsi_panel_mot_parse_timing_from_file(struct dsi_display *display, int index
 		dev_warn_once(&display->pdev->dev, "Request firmware failed - /data/vendor/param/firmware/%s (%d)\n", file_path, rc);
 		return ret;
 	}
-	pr_info("found /data/vendor/param/firmware/%s, size=%d, with %d timing modes\n", file_path, fw->size, display->panel->num_display_modes);
+	pr_info("found /data/vendor/param/firmware/%s, size=%zu, with %d timing modes\n", file_path, fw->size, display->panel->num_display_modes);
 
 	if (fw->size < 8 || fw->size > 65536) {
 		dev_warn_once(&display->pdev->dev, "Invalid firmware size (%zu)\n", fw->size);
@@ -753,7 +753,7 @@ bool dsi_panel_mot_parse_timing_from_file(struct dsi_display *display, int index
 			//strncpy(plinebuf, pbuf, llen);
 			memcpy(plinebuf, pbuf, llen);
 			plinebuf[llen] = '\0';
-			pr_info("First line pre:  pbuf address(%llx), len%d, plinebuf[0]=%2x, plinebuf str: %s\n", pbuf, llen, plinebuf[0], plinebuf);
+			pr_info("First line pre:  pbuf address(%p), len%d, plinebuf[0]=%2x, plinebuf str: %s\n", pbuf, llen, plinebuf[0], plinebuf);
 			pline = dsi_panel_line_remove_front_space(plinebuf);
 			if (pline >= plinebuf)
 				llen -= (pline - plinebuf);
@@ -761,7 +761,7 @@ bool dsi_panel_mot_parse_timing_from_file(struct dsi_display *display, int index
 				pr_warn("error line a\n");
 				goto timing_err_exit;
 			}
-			pr_info("First line pst:  pbuf address(%llx), len%d, pline[0]=%2x, pline str: %s\n", pbuf, llen, pline[0], pline);
+			pr_info("First line pst:  pbuf address(%p), len%d, pline[0]=%2x, pline str: %s\n", pbuf, llen, pline[0], pline);
 			pbuf = plineEnd + 1;
 		} else {
 			pr_warn("too large line a\n");
@@ -865,7 +865,7 @@ goContinue:
 				//strncpy(plinebuf, pbuf, llen);
 				memcpy(plinebuf, pbuf, llen);
 				plinebuf[llen] = '\0';
-				//pr_info("New line pre:  pbuf address(%llx), len%d, plinebuf[0]=%2x, plinebuf str: %s\n", pbuf, llen, plinebuf[0], plinebuf);
+				//pr_info("New line pre:  pbuf address(%p), len%d, plinebuf[0]=%2x, plinebuf str: %s\n", pbuf, llen, plinebuf[0], plinebuf);
 				pline = dsi_panel_line_remove_front_space(plinebuf);
 				if (pline >= plinebuf)
 					llen -= (pline - plinebuf);
@@ -874,9 +874,9 @@ goContinue:
 					goto timing_err_exit;
 				}
 				if (llen > 7) {
-					//pr_info("New line pst:  pbuf(%llx),  pbuf[0][1][2][3][4][5][6][7]=[%2x][%2x][%2x][%2x][%2x][%2x][%2x][%2x], len %d, pline[0]=%2x, pline str: %s\n",
+					//pr_info("New line pst:  pbuf(%p),  pbuf[0][1][2][3][4][5][6][7]=[%2x][%2x][%2x][%2x][%2x][%2x][%2x][%2x], len %d, pline[0]=%2x, pline str: %s\n",
 					//	pbuf, pbuf[0], pbuf[1], pbuf[2], pbuf[3], pbuf[4], pbuf[5], pbuf[6], pbuf[7], llen, pline[0], pline);
-					pr_info("New line pst:  pbuf(%llx), len %d, pline[0]=%2x, pline str: %s\n", pbuf, llen, pline[0], pline);
+					pr_info("New line pst:  pbuf(%p), len %d, pline[0]=%2x, pline str: %s\n", pbuf, llen, pline[0], pline);
 				}
 				pbuf = plineEnd + 1;
 			} else {
@@ -887,7 +887,7 @@ goContinue:
 			llen = fwbuf + fw->size - pbuf;
 			memcpy(plinebuf, pbuf, llen);
 			plinebuf[llen] = '\0';
-			pr_info("End line:  pbuf(%llx): len%d:  %s\n", pbuf, llen, plinebuf);
+			pr_info("End line:  pbuf(%p): len%d:  %s\n", pbuf, llen, plinebuf);
 			break;
 		}
 
@@ -925,7 +925,7 @@ static irqreturn_t dsi_display_panel_te_irq_handler_ext(int irq, void *data)
 		 /* Multiplying with 10 to get fps in floating point */
 		fps = ((u64)g_teCount) * 1000000 * 10;
 		do_div(fps, diff_us);
-		DSI_INFO("FPS for last (%dms, %d frames) is %d.%d\n",
+		DSI_INFO("FPS for last (%llums, %llu frames) is %d.%d\n",
 				diff_us/1000, g_teCount, (unsigned int)fps/10, (unsigned int)fps%10);
 		last_time_us = current_time_us;
 		g_teCount = 0;
@@ -1110,8 +1110,8 @@ static void dsi_display_show_para(char* buf, char* pbuf, enum dsi_cmd_set_type t
 			priv_info->cmd_sets[type].cmds[i].msg.channel,	//data2
 			priv_info->cmd_sets[type].cmds[i].msg.flags&0x01,	//data3
 			priv_info->cmd_sets[type].cmds[i].post_wait_ms,	//data4
-			priv_info->cmd_sets[type].cmds[i].msg.tx_len&0xff00,	//data5
-			priv_info->cmd_sets[type].cmds[i].msg.tx_len&0x00ff	//data6
+			(u32)(priv_info->cmd_sets[type].cmds[i].msg.tx_len&0xff00),	//data5
+			(u32)(priv_info->cmd_sets[type].cmds[i].msg.tx_len&0x00ff)	//data6
 			);
 		data = (u8*)priv_info->cmd_sets[type].cmds[i].msg.tx_buf;
 		for (j=0; j<priv_info->cmd_sets[type].cmds[i].msg.tx_len; j++) {
@@ -1171,8 +1171,8 @@ static void dsi_display_show_panel_para(char* buf, char* pbuf, enum msm_param_id
 			cmd_set->cmds[i].msg.channel,	//data2
 			cmd_set->cmds[i].msg.flags&0x01,	//data3
 			cmd_set->cmds[i].post_wait_ms,	//data4
-			cmd_set->cmds[i].msg.tx_len&0xff00,	//data5
-			cmd_set->cmds[i].msg.tx_len&0x00ff	//data6
+			(u32)(cmd_set->cmds[i].msg.tx_len&0xff00),	//data5
+			(u32)(cmd_set->cmds[i].msg.tx_len&0x00ff)	//data6
 			);
 		data = (u8*)cmd_set->cmds[i].msg.tx_buf;
 		for (j=0; j<cmd_set->cmds[i].msg.tx_len; j++) {
@@ -1260,7 +1260,7 @@ static ssize_t dsi_display_parse_para_get(struct device *dev,
 			mode_timing->v_active, mode_timing->v_front_porch, mode_timing->v_back_porch, mode_timing->v_sync_width);
 		strcat(pbuf, psubbuf);
 		memset(psubbuf, 0, PAGE_SIZE*2);
-		rc = snprintf(psubbuf, PAGE_SIZE*2, "clk rate:%d mdp_transfer_time_us:%d refresh_rate:%d\n",
+		rc = snprintf(psubbuf, PAGE_SIZE*2, "clk rate:%llu mdp_transfer_time_us:%d refresh_rate:%d\n",
 			priv_info->clk_rate_hz , priv_info->mdp_transfer_time_us, mode_timing->refresh_rate);
 		strcat(pbuf, psubbuf);
 		pr_info("%d: %s\n", rc, pbuf);
@@ -1600,7 +1600,7 @@ int dsi_display_ext_init(struct dsi_display *display)
 	return rc;
 }
 
-int mot_nt37705A_display_write_cellid(struct dsi_display *display){
+static int mot_nt37705A_display_write_cellid(struct dsi_display *display){
 	int rc = 0;
 	//u8 Page0[] = {0x55,0xAA,0x52,0x08,0x08};
 	u8 Page0[] = {0x55,0xAA,0x52,0x08,0x03};
@@ -1627,7 +1627,7 @@ int mot_nt37705A_display_write_cellid(struct dsi_display *display){
 	return rc;
 }
 
-int mot_nt37705A_display_read_cellid(struct dsi_display_ctrl *ctrl,
+static int mot_nt37705A_display_read_cellid(struct dsi_display_ctrl *ctrl,
 		struct dsi_display *display)
 {
 	int rc = 0;
@@ -1707,7 +1707,7 @@ error:
 	return 0;
 }
 
-void dsi_display_read_cellid(struct dsi_display_ctrl *ctrl,
+static void dsi_display_read_cellid(struct dsi_display_ctrl *ctrl,
 		struct dsi_display *display)
 {
 	if(display->panel->bl_config.bl_level > 0 && display->panel->mot_nt37705A_read_cellid){

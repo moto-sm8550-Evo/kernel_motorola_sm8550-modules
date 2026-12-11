@@ -236,7 +236,7 @@ power_off:
 }
 
 #define GOODIX_SLEEP_CMD	0x84
-int brl_suspend(struct goodix_ts_core *cd)
+static int brl_suspend(struct goodix_ts_core *cd)
 {
 	struct goodix_ts_cmd sleep_cmd;
 
@@ -248,13 +248,13 @@ int brl_suspend(struct goodix_ts_core *cd)
 	return 0;
 }
 
-int brl_resume(struct goodix_ts_core *cd)
+static int brl_resume(struct goodix_ts_core *cd)
 {
 	return cd->hw_ops->reset(cd, GOODIX_NORMAL_RESET_DELAY_MS);
 }
 
 #define GOODIX_GESTURE_CMD	0xA6
-int brl_gesture(struct goodix_ts_core *cd, unsigned int gesture_type)
+static int brl_gesture(struct goodix_ts_core *cd, unsigned int gesture_type)
 {
 	struct goodix_ts_cmd cmd;
 

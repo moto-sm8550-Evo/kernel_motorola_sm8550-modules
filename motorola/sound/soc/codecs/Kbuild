@@ -33,7 +33,7 @@ endif
 
 ifneq (,$(filter surf% ocean%, $(TARGET_PRODUCT)))
 ifeq ($(KDIR),)
-PLMA_HOSTSW_DIR=$(realpath -f $(srctree)/$(src))
+PLMA_HOSTSW_DIR=$(realpath -f $(src))
 else
 PLMA_HOSTSW_DIR=$(realpath -f $(src))
 endif

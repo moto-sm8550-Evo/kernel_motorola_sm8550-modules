@@ -1,3 +1,4 @@
+include $(dir $(lastword $(MAKEFILE_LIST)))../../../../kalama_modules.mk
 KBUILD_OPTIONS += CONFIG_USE_MMI_CHARGER=y
 
 all: modules
@@ -14,6 +15,3 @@ modules_install:
 clean:
 	rm -f *.o *.ko *.mod.c *.mod.o *~ .*.cmd Module.symvers
 	rm -rf .tmp_versions
-
-KBUILD_EXTRA_SYMBOLS += $(CURDIR)/$(KBUILD_EXTMOD)/../mmi_charger/$(GKI_OBJ_MODULE_DIR)/Module.symvers
-

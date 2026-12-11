@@ -160,7 +160,7 @@ static void sx93XX_worker_func(struct work_struct *work)
 	}
 }
 
-int sx93XX_IRQ_init(psx93XX_t this)
+static int sx93XX_IRQ_init(psx93XX_t this)
 {
 	int err = 0;
 	if (this)
@@ -1003,7 +1003,6 @@ static void touchProcess(psx93XX_t this)
 static int sx937x_parse_dts(struct sx937x_platform_data *pdata, struct device *dev)
 {
 	struct device_node *dNode = dev->of_node;
-	enum of_gpio_flags flags;
 	int i,j, rc;
 	const char *reg_group_name = "Semtech,reg-init";
 	int name_index,name_count;
@@ -1026,8 +1025,8 @@ static int sx937x_parse_dts(struct sx937x_platform_data *pdata, struct device *d
 			break;
 		case SX937X_POWER_SUPPLY_TYPE_EXTERNAL_LDO:
 			/* parse the gpio number for external LDO enable pin*/
-			pdata->eldo_gpio = of_get_named_gpio_flags(dNode,
-					"Semtech,eldo-gpio",0,&flags);
+			pdata->eldo_gpio = of_get_named_gpio(dNode,
+					"Semtech,eldo-gpio",0);
 			LOG_INFO("used eLDO_gpio 0x%x \n", pdata->eldo_gpio);
 			break;
 		default:
@@ -1035,7 +1034,7 @@ static int sx937x_parse_dts(struct sx937x_platform_data *pdata, struct device *d
 			break;
 	}
 
-	pdata->irq_gpio= of_get_named_gpio_flags(dNode,"Semtech,nirq-gpio", 0, &flags);
+	pdata->irq_gpio= of_get_named_gpio(dNode,"Semtech,nirq-gpio", 0);
 	if (pdata->irq_gpio < 0){
 		LOG_ERR("get irq_gpio error\n");
 		return -ENODEV;
@@ -1281,7 +1280,7 @@ static int capsensor_set_enable(struct sensors_classdev *sensors_cdev,
  * \param id pointer to i2c_device_id
  * \return Whether probe was successful
  */
-static int sx937x_probe(struct i2c_client *client, const struct i2c_device_id *id)
+static int sx937x_probe(struct i2c_client *client)
 {
 	int i = 0;
 	int err = 0;
@@ -1528,7 +1527,7 @@ Hardware_CheckFail:
  * \param client Pointer to i2c_client struct
  * \return Value 0
  */
-static int sx937x_remove(struct i2c_client *client)
+static void sx937x_remove(struct i2c_client *client)
 {
 	psx937x_platform_data_t pplatData =0;
 	struct _buttonInfo *pCurrentbutton;
@@ -1563,7 +1562,6 @@ static int sx937x_remove(struct i2c_client *client)
 			}
 		}
 	}
-	return 0;
 }
 /*====================================================*/
 /***** Kernel Suspend *****/
@@ -1644,7 +1642,7 @@ static struct i2c_driver sx937x_driver =
 };
 static int __init sx937x_I2C_init(void)
 {
-	capsense_class = class_create(THIS_MODULE, "capsense");
+	capsense_class = class_create("capsense");
 	if (IS_ERR(capsense_class))
 	{
 		printk("sensor init fail!\n");

@@ -1,4 +1,0 @@
-ccflags-y := -I$(src) -I$(srctree)/net/bluetooth/rfcomm -Wno-unused-function -Wno-unused-variable -Wno-format
-obj-m += rfcomm.o
-rfcomm-y := core.o sock.o tty.o
-ccflags-y += -include $(src)/../soc_config.h

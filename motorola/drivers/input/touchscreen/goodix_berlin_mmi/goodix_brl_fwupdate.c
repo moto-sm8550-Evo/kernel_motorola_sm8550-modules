@@ -268,7 +268,7 @@ static struct fw_update_ctrl goodix_fw_update_ctrl;
 
 static int goodix_set_fwname(char* fw_name) {
 	if (fw_name != NULL) {
-		strlcpy(goodix_fw_update_ctrl.fw_name, fw_name,
+		strscpy(goodix_fw_update_ctrl.fw_name, fw_name,
 				sizeof(goodix_fw_update_ctrl.fw_name));
 		return 0;
 	}
@@ -940,7 +940,7 @@ static int goodix_update_finish(struct fw_update_ctrl *fwu_ctrl)
  * @fwu_ctrl: firmware control
  * return: = 0 update ok, < 0 error or NO_NEED_UPDATE
  */
-int goodix_fw_update_proc(struct fw_update_ctrl *fwu_ctrl)
+static int goodix_fw_update_proc(struct fw_update_ctrl *fwu_ctrl)
 {
 #define FW_UPDATE_RETRY		2
 	int retry0 = FW_UPDATE_RETRY;
@@ -1092,7 +1092,7 @@ static ssize_t goodix_sysfs_fwsize_store(
 }
 
 static ssize_t goodix_sysfs_fwimage_store(struct file *file,
-		struct kobject *kobj, struct bin_attribute *attr,
+		struct kobject *kobj, const struct bin_attribute *attr,
 		char *buf, loff_t pos, size_t count)
 {
 	struct fw_update_ctrl *fw_ctrl = &goodix_fw_update_ctrl;
@@ -1376,7 +1376,7 @@ int goodix_fw_update_init(struct goodix_ts_core *core_data)
 
 	core_data->set_fw_name = goodix_set_fwname;
 
-	strlcpy(goodix_fw_update_ctrl.fw_name, core_data->board_data.fw_name,
+	strscpy(goodix_fw_update_ctrl.fw_name, core_data->board_data.fw_name,
 		sizeof(goodix_fw_update_ctrl.fw_name));
 
 	ret = goodix_fw_sysfs_init(core_data, &goodix_fw_update_ctrl);

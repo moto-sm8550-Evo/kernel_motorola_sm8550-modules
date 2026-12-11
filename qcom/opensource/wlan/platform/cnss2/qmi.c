@@ -139,7 +139,7 @@ static int cnss_get_bootarg_dt(char *key, char **value, char *prop, char *spl_fl
 		if (!bootargs_str)
 			goto putnode;
 	}
-	strlcpy(bootargs_str, bootargs_tmp, bootargs_tmp_len + 1);
+	strscpy(bootargs_str, bootargs_tmp, bootargs_tmp_len + 1);
 
 	idx = strnstr(bootargs_str, key, strlen(bootargs_str));
 	if (idx) {
@@ -180,7 +180,7 @@ static int get_moto_device(void)
             cnss_pr_err("device string is error");
             return -ENOMEM;
         }else{
-            strlcpy(device_ptr, bootdevice,MOTO_STRING_LEN);
+            strscpy(device_ptr, bootdevice,MOTO_STRING_LEN);
             return 0;
         }
 }
@@ -194,7 +194,7 @@ static int get_moto_radio(void)
             cnss_pr_err("radio string is error");
             return -ENOMEM;
         }else{
-            strlcpy(radio_ptr, radiodevice,MOTO_STRING_LEN);
+            strscpy(radio_ptr, radiodevice,MOTO_STRING_LEN);
             return 0;
         }
 }

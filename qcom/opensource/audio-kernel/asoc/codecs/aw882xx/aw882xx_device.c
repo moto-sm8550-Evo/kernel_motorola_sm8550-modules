@@ -912,7 +912,7 @@ static void aw_dev_boost_type_recover(struct aw_device *aw_dev)
 	}
 }
 
-void aw_dev_i2s_enable(struct aw_device *aw_dev, bool flag)
+static void aw_dev_i2s_enable(struct aw_device *aw_dev, bool flag)
 {
 	struct aw_txen_desc *txen_desc = &aw_dev->txen_desc;
 	struct aw_cali_desc *cali_desc = &aw_dev->cali_desc;

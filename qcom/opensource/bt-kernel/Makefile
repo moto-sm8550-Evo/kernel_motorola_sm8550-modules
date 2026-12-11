@@ -1,14 +1,16 @@
-KERNEL_SRC ?= /lib/modules/$(shell uname -r)/build
-M ?= $(shell pwd)
+# kalama out-of-tree module settings (vendor headers, CONFIG_* macros, symvers)
+include $(dir $(lastword $(MAKEFILE_LIST)))../../../kalama_modules.mk
 
-M=$(PWD)
+KERNEL_SRC ?= /lib/modules/$(shell uname -r)/build
+M ?= $(CURDIR)
+
+M=$(CURDIR)
 BT_ROOT=$(KERNEL_SRC)/$(M)
 
 KBUILD_OPTIONS += BT_ROOT=$(BT_ROOT)
 KBUILD_OPTIONS += CONFIG_BTFM_SLIM=m
 KBUILD_OPTIONS += CONFIG_I2C_RTC6226_QCA=m
 KBUILD_OPTIONS += CONFIG_MSM_BT_POWER=m
-KBUILD_OPTIONS += KBUILD_EXTRA_SYMBOLS=$(OUT_DIR)/../m2391-modules/qcom/opensource/wlan/platform/Module.symvers
 
 ccflags-y += -I$(BT_ROOT)/../wlan/platform/inc
 

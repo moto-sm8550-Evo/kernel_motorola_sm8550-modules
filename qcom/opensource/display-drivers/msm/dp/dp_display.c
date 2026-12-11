@@ -16,6 +16,7 @@
 #include <linux/pm_qos.h>
 #include <linux/ipc_logging.h>
 #include <linux/of_gpio.h>
+#include <linux/gpio.h>
 
 #include "sde_connector.h"
 
@@ -2213,8 +2214,10 @@ skip_node_name:
 	dp->aux->dp_aux_switch_enable_gpio = of_get_named_gpio(dp->pdev->dev.of_node,
 			"mmi,aux-switch-enable-gpio", 0);
 	if (gpio_is_valid(dp->aux->dp_aux_switch_enable_gpio)) {
-		rc = devm_gpio_request(dev, dp->aux->dp_aux_switch_enable_gpio,
-				"aux-switch-enable-gpio");
+		/* devm_gpio_request() is gone in 6.18; keep the switch off until
+		 * the flip gpio is set below */
+		rc = devm_gpio_request_one(dev, dp->aux->dp_aux_switch_enable_gpio,
+				GPIOF_OUT_INIT_LOW, "aux-switch-enable-gpio");
 		if (rc < 0) {
 			DP_ERR("Failed to request switch_enable_gpio: %d\n",
 					dp->aux->dp_aux_switch_enable_gpio);
@@ -2224,8 +2227,8 @@ skip_node_name:
 	dp->aux->dp_aux_switch_flip_gpio = of_get_named_gpio(dp->pdev->dev.of_node,
 			"mmi,aux-switch-flip-gpio", 0);
 	if (gpio_is_valid(dp->aux->dp_aux_switch_flip_gpio)) {
-		rc = devm_gpio_request(dev, dp->aux->dp_aux_switch_flip_gpio,
-				"aux-switch-flip-gpio");
+		rc = devm_gpio_request_one(dev, dp->aux->dp_aux_switch_flip_gpio,
+				GPIOF_OUT_INIT_LOW, "aux-switch-flip-gpio");
 		if (rc < 0) {
 			DP_ERR("Failed to request switch_flip_gpio: %d\n",
 					dp->aux->dp_aux_switch_flip_gpio);

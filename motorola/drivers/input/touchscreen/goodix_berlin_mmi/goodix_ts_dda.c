@@ -236,7 +236,7 @@ int goodix_stylus_dda_register_cdevice(void) {
 	}
 
 	/* register a class */
-	dda_cdev_ctrl.penraw_char_dev_class = class_create(THIS_MODULE, DEVICE_NAME);
+	dda_cdev_ctrl.penraw_char_dev_class = class_create(DEVICE_NAME);
 	if (IS_ERR(dda_cdev_ctrl.penraw_char_dev_class)) {
 		ts_err("class_create()");
 		cdev_del(&dda_cdev_ctrl.penraw_char_dev);

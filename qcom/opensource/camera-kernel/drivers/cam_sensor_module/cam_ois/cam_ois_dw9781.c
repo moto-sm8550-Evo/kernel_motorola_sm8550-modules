@@ -77,7 +77,7 @@ static void dw9781_delay_ms(uint32_t ms)
 	return;
 }
 
-void dw9781_ois_reset(struct camera_io_master * io_master_info)
+static void dw9781_ois_reset(struct camera_io_master * io_master_info)
 {
 	CAM_DBG(CAM_OIS, "[dw9781c_ois_reset] ois reset");
 	dw9781_cci_write(io_master_info, 0xD002, 0x0001); /* DW9781_DBGc reset */
@@ -87,7 +87,7 @@ void dw9781_ois_reset(struct camera_io_master * io_master_info)
 	dw9781_cci_write(io_master_info, 0xEBF1, 0x56FA); /* User protection release */
 }
 
-void dw9781_ois_ready_check(struct camera_io_master * io_master_info)
+static void dw9781_ois_ready_check(struct camera_io_master * io_master_info)
 {
 	uint16_t fw_flag;
 	dw9781_cci_write(io_master_info, 0xD001, 0x0000);  /* dsp off mode */
@@ -106,7 +106,7 @@ void dw9781_ois_ready_check(struct camera_io_master * io_master_info)
 	}
 }
 
-void dw9781_all_protection_release(struct camera_io_master * io_master_info)
+static void dw9781_all_protection_release(struct camera_io_master * io_master_info)
 {
 	CAM_DBG(CAM_OIS, "[dw9781c_all_protection_release] execution");
 	/* release all protection */

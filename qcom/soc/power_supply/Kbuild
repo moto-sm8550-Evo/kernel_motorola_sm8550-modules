@@ -1,0 +1,1 @@
+obj-m += qti_battery_charger.o

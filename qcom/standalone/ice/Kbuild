@@ -1,0 +1,2 @@
+ccflags-y := -I$(src) -I$(VENDOR_INC) -I$(VENDOR_INC)/uapi -DCONFIG_QCOM_INLINE_CRYPTO_ENGINE=1 -DCONFIG_QCOM_KALAMA_HWKM=1
+obj-m := qcom_ice.o

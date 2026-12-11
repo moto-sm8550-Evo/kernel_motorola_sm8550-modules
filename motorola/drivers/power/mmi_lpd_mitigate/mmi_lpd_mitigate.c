@@ -384,7 +384,7 @@ static int lpd_mitigate_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static int lpd_mitigate_remove(struct platform_device *pdev)
+static void lpd_mitigate_remove(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct lpd_mitigate_device *lpd_device = dev_get_drvdata(dev);
@@ -398,8 +398,6 @@ static int lpd_mitigate_remove(struct platform_device *pdev)
 		power_supply_put(lpd_device->batt_psy);
 		lpd_device->batt_psy = NULL;
 	}
-
-	return 0;
 }
 
 static const struct of_device_id lpd_mitigate_match_table[] = {

@@ -20,16 +20,6 @@
 #define OIS_COEF_CHUNK_SIZE (256)
 #define DW9784_IF_SIZE (512)
 
-extern int dw9781c_check_fw_download(struct camera_io_master * io_master_info, const uint8_t *fwData, uint32_t fwSize);
-extern void dw9781_post_firmware_download(struct camera_io_master * io_master_info, const uint8_t *fwData, uint32_t fwSize);
-extern int dw9784_check_fw_download(struct camera_io_master * io_master_info, const uint8_t *fwData, uint32_t fwSize);
-extern void dw9784_post_firmware_download(struct camera_io_master * io_master_info);
-extern int dw9784_check_if_download(struct camera_io_master * io_master_info);
-
-#ifdef CONFIG_MOT_OIS_SEM1217S_DRIVER
-extern int32_t sem1217s_fw_update(struct cam_ois_ctrl_t *o_ctrl, const struct firmware *fw);
-#endif
-
 #ifdef CONFIG_MOT_DONGWOON_OIS_AF_DRIFT
 int m_ois_init = 0;
 

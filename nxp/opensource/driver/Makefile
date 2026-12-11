@@ -1,9 +1,11 @@
+# kalama out-of-tree module settings (vendor headers, CONFIG_* macros, symvers)
+include $(dir $(lastword $(MAKEFILE_LIST)))../../../kalama_modules.mk
+
 KERNEL_SRC ?= /lib/modules/$(shell uname -r)/build
 
-M ?= $(shell pwd)
+M ?= $(CURDIR)
 
 KBUILD_OPTIONS += NFC_ROOT=$(KERNEL_SRC)/$(M)
-KBUILD_OPTIONS += KBUILD_EXTRA_SYMBOLS=$(OUT_DIR)/../m2391-modules/qcom/opensource/securemsm-kernel/Module.symvers
 
 all:
 	$(MAKE) -C $(KERNEL_SRC) M=$(M) modules $(KBUILD_OPTIONS)
