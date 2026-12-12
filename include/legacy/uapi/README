@@ -1,0 +1,5 @@
+QTI UAPI headers that the msm-5.15 kernel exported through
+"make headers_install" and that are not part of ACK 6.18 or of
+include/vendor/uapi. They are only exported to userspace (Lineage
+generated_kernel_includes) by kernel/motorola/sm8550 headers_install;
+no kernel module includes them.
